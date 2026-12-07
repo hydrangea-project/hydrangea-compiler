@@ -44,6 +44,19 @@ expectDecsError src predicate = do
     Left msg -> msg `shouldSatisfy` predicate
     Right () -> expectationFailure "Expected a type error but typechecking succeeded"
 
+-- | The program type-checks and every obligation is proved: no warnings.
+expectVerified :: [ByteString] -> Expectation
+expectVerified src = boundsWarnings src >>= (`shouldBe` Right [])
+
+-- | Some obligation is not proved: an error or a warning.
+expectUnverified :: [ByteString] -> Expectation
+expectUnverified src = boundsWarnings src >>= (`shouldNotBe` Right [])
+
+boundsWarnings :: [ByteString] -> IO (Either String [String])
+boundsWarnings src = case readDecs (BS.unlines src) of
+  Left err -> fail ("Parse error: " ++ err)
+  Right decs -> fmap (map show . snd) <$> inferDecsTopWithWarnings decs
+
 -- | Parse and type-check a single expression (helper for iota/make_index type
 -- shape tests that can be written as expressions).
 expectExpOk :: ByteString -> Expectation
@@ -1778,3 +1791,25 @@ spec = describe "gather bounds checking" $ do
         , "    index () (reduce (+) 0 hist)"
         , "  else 0"
         ]
+
+  describe "arrays of unknown length" $ do
+    it "accepts reads below an unpacked length" $
+      expectVerified
+        [ "let main = unpack [k] xs = filter_stable (generate [9] (fn [i] => i % 2 = 0)) (generate [9] (fn [i] => i)) in"
+        , "  generate [k] (fn [j] => index [j] xs)" ]
+
+    it "knows a kept element satisfied the guard" $
+      expectVerified
+        [ "let small = fill [5] 1"
+        , "let main = unpack [k] xs = filter_stable (generate [9] (fn [i] => i < 5)) (generate [9] (fn [i] => i)) in"
+        , "  generate [k] (fn [j] => index [index [j] xs] small)" ]
+
+    it "does not verify a read at the source's length" $
+      expectUnverified
+        [ "let main = unpack [k] xs = filter_stable (generate [9] (fn [i] => i % 2 = 0)) (generate [9] (fn [i] => i)) in"
+        , "  generate [9] (fn [j] => index [j] xs)" ]
+
+    it "rejects using a Dyn as an array without unpacking it" $
+      expectDecsError
+        "let main = index [0] (filter_stable (generate [9] (fn [i] => i < 5)) (generate [9] (fn [i] => i)))"
+        (const True)

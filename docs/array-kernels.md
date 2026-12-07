@@ -41,6 +41,20 @@ descriptions follow the compiler's current naming.
 | `index` | `index idx array` | `idx`: index value; `array`: source array | Element at `idx` |
 | `check_index` | `check_index idx default array` | `idx`: index value; `default`: fallback element; `array`: source array | Element at `idx`, or `default` if out of bounds |
 
+## Filtering
+
+| Kernel | Syntax | Arguments | Result |
+|---|---|---|---|
+| `filter_stable` | `filter_stable guard array` | `guard`: boolean array; `array`: source array of the same shape, of any rank | `Dyn a`: the elements whose guard is true, in row-major order |
+| `filter_unordered` | `filter_unordered guard array` | As `filter_stable` | As `filter_stable`, in any order |
+
+A `Dyn a` is a one-dimensional array whose length is only known at run time. Open it with `unpack`, which names the length and the array:
+
+```hydrangea
+let evens = filter_stable (generate [10] (fn [i] => i % 2 = 0)) (iota 10)
+let main = unpack [k] xs = evens in generate [k] (fn [i] => index [i] xs * 10)
+```
+
 ## Shape and array layout helpers
 
 | Kernel | Syntax | Arguments | Result |

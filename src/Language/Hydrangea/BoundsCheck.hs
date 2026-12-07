@@ -39,7 +39,7 @@ module Language.Hydrangea.BoundsCheck
   , checkProgramBoundsWith
   ) where
 
-import Control.Monad (forM, forM_, void, when, zipWithM)
+import Control.Monad (forM, forM_, unless, void, when, zipWithM)
 import Control.Monad.Reader (ReaderT, asks, local, runReaderT)
 import Control.Monad.State.Strict (State, get, gets, modify', put, runState)
 import Data.ByteString.Lazy.Char8 (ByteString)
@@ -265,6 +265,8 @@ data V
   | VPair V V
   | VRec (Map Var V)
   | VArr Arr
+  | -- | A one-dimensional array of unknown length (@Dyn a@).
+    VDyn Arr
   | VFun (V -> M V)
   | -- | A value the checker does not know.  It becomes an integer, boolean,
     -- float, pair or array when it is used as one.
@@ -525,6 +527,11 @@ merge c a b = case (a, b) of
                 ey <- underPath (fNot c) (arrElem y ix)
                 merge c ex ey
             )
+  (VDyn x, VDyn y) -> do
+    m <- merge c (VArr x) (VArr y)
+    case m of
+      VArr z -> pure (VDyn z)
+      _ -> pure m
   (VFun f, VFun g) ->
     pure . VFun $ \v -> do
       x <- underPath c (f v)
@@ -978,24 +985,39 @@ eval expr = case expr of
             x <- underPath c (noCollect (arrElem a ix))
             merge c x dflt
       _ -> VUnk <$> freshKey "check_index"
-  ECompact r _ zE gE xE -> do
-    z <- eval zE
+  -- The result has an unknown length, and each of its elements is the source
+  -- element at some position whose guard is true.
+  EFilter r _ gE xE -> do
     gv <- eval gE
     xv <- eval xE
     mg <- arrOf gv
     mx <- arrOf xv
     case (mg, mx) of
       (Just g, Just x)
-        | [n] <- arrShape x -> do
-            oblige r "compact: guard and source have the same length" (fAll (zipWith fEq (arrShape g) [n]))
-            k <- freshKey "compact"
-            pure . VArr . Arr [n] $ \ix -> do
+        | length (arrShape g) == length (arrShape x) -> do
+            let sh = arrShape x
+            oblige r "filter: guard and source have the same shape" (fAll (zipWith fEq (arrShape g) sh))
+            k <- freshKey "filter"
+            len <- freshDim "filtered"
+            pure . VDyn . Arr [len] $ \ix -> do
               let p = headOr (TC 0) ix
-              picked <- memoBool (k ++ [AS "kept", AI p])
-              j <- witness (k ++ [AS "from", AI p]) n
-              y <- underPath picked (noCollect (arrElem x [j]))
-              merge picked y z
-      _ -> VUnk <$> freshKey "compact"
+                  key d = k ++ [AS "from", AN d, AI p]
+              seen <- gets (M.member (key 0) . stMemoI)
+              js <- zipWithM (\d n -> witness (key d) n) [0 ..] sh
+              unless seen $ do
+                kept <- asBool =<< noCollect (arrElem g js)
+                sequence_
+                  [ addDef j (fOr (fNot (inBounds [p] [len])) (fAnd (inBounds js sh) kept))
+                  | TV j <- js ]
+              noCollect (arrElem x js)
+      _ -> do
+        cannotCheck r "filter"
+        VUnk <$> freshKey "filter"
+  EOpenDyn _ e -> do
+    v <- eval e
+    pure $ case v of
+      VDyn a -> VArr a
+      _ -> v
   EFill _ shE vE -> do
     msh <- shapeOf =<< eval shE
     v <- eval vE
@@ -1344,6 +1366,15 @@ iterateLoop s0 f = do
       (_, VArr _) -> False
       _ -> True
 
+-- | An unknown array dimension.
+freshDim :: String -> M T
+freshDim name = do
+  d <- freshInt name False
+  case d of
+    TV x -> addDef x (fLe (TC 0) d)
+    _ -> pure ()
+  pure d
+
 -- | Replace the contents of a loop state by unknown values.
 havoc :: Bool -> V -> M V
 havoc keepShapes v = case v of
@@ -1357,13 +1388,11 @@ havoc keepShapes v = case v of
     sh <-
       if keepShapes
         then pure (arrShape a)
-        else forM (arrShape a) $ \_ -> do
-          d <- freshInt "loop-dim" False
-          case d of
-            TV x -> addDef x (fLe (TC 0) d)
-            _ -> pure ()
-          pure d
+        else mapM (const (freshDim "loop-dim")) (arrShape a)
     VArr <$> unknownElems "loop" sh
+  VDyn _ -> do
+    len <- freshDim "loop-length"
+    VDyn <$> unknownElems "loop" [len]
   VUnk _ -> VUnk <$> freshKey "loop"
   _ -> pure v
 

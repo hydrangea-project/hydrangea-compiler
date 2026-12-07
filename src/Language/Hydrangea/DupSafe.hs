@@ -3,7 +3,7 @@
 -- | When may a let-bound (or beta-bound) expression be substituted at its use
 -- sites?
 --
--- Scatters, reductions, permutes and compactions leave their contributor order
+-- Scatters, reductions, permutes and filters leave their contributor order
 -- unspecified, so two evaluations of the same term may differ.  @let x = e in
 -- b@ evaluates @e@ once; substituting @e@ for @x@ is only sound when the
 -- copies cannot be evaluated more than once, or when @e@ cannot accumulate.
@@ -132,7 +132,7 @@ accumulatingNode = \case
   EScatterChain {}     -> True
   EScatterGen {}       -> True
   EScatterPar {}       -> True
-  ECompact {}          -> True
+  EFilter {}           -> True
   EWriteArray {}       -> True
   EWriteArrayFloat {}  -> True
   _                    -> False
@@ -310,7 +310,8 @@ children = \case
   EGather _ i arr -> [i, arr]
   EIndex _ i arr -> [i, arr]
   ECheckIndex _ i d arr -> [i, d, arr]
-  ECompact _ _ i d arr -> [i, d, arr]
+  EFilter _ _ g arr -> [g, arr]
+  EOpenDyn _ x -> [x]
   EFill _ sz v -> [sz, v]
   EShapeOf _ arr -> [arr]
   EReplicate _ dims arr -> concatMap shapeDimExps dims ++ [arr]

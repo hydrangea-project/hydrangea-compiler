@@ -261,6 +261,8 @@ arrayRankM :: Exp a -> LowerM (Maybe Int)
 arrayRankM expr = case expr of
   EVar _ v          -> gets (M.lookup v . lsArrayRankEnv)
   EReify _ e        -> arrayRankM e
+  EOpenDyn _ _      -> pure (Just 1)
+  EFilter {}        -> pure (Just 1)
   EGenerate _ shp _ -> shapeRankM shp
   _                 -> pure Nothing
 
@@ -988,6 +990,9 @@ lowerExpDefault expr = case expr of
     pure (sr ++ [bindStmt] ++ sb, ab)
 
   EReify _ e -> lowerExp e
+
+  -- A @Dyn a@ is represented as the array itself.
+  EOpenDyn _ e -> lowerExp e
 
   EApp _ fn arg -> handleApp fn arg
 
@@ -1872,172 +1877,13 @@ lowerExpDefault expr = case expr of
          , AVar val
          )
 
-  ECompact _ _ zExp gExp xsExp -> do
-    -- Stable parallel compaction in four phases over blocks of
-    -- 'compactBlock' elements:
-    --   1. (parallel over blocks) cnt[b] := number of kept elements in b
-    --   2. (serial over blocks)   off[b] := exclusive prefix sum of cnt
-    --   3. (parallel over blocks) copy b's kept elements to off[b].. in order
-    --   4. (parallel)             fill out[total..n) with the filler
-    -- Both modes lower this way, since source order is one of the orders an
-    -- unordered compaction may produce.
-    --
-    -- Only phase 3 reads the source, once per kept element, so a 1-D
-    -- generate source is inlined there rather than materialized.  The size
-    -- comes from the guard, which has the source's shape.
-    (sz, az) <- lowerExp zExp
-    (sg, ag) <- lowerExp gExp
-    i2 <- freshCVar "cmp_i2"
-    xi <- freshCVar "cmp_xi"
-    registerCType i2 CTInt64
-    mGenFn <- peelToGenerate1D xsExp
-    (sx, readXi) <- case mGenFn of
-      Just genFn -> do
-        stmts <- inlineArrayFn1D genFn i2 xi
-        hoistZeroArgValueProcCallsWith (sz ++ sg) stmts
-      Nothing -> do
-        (sxs, ax) <- lowerExp xsExp
-        xsTy <- ctypeOfAtom ax
-        case xsTy of
-          CTArray t -> registerCType xi t
-          _         -> pure ()
-        pure (sxs, [SAssign xi (RArrayLoad ax (AVar i2))])
-    elemTy <- ctypeOfAtom (AVar xi)
-    shp <- freshCVar "cmp_shp"
-    n <- freshCVar "cmp_n"
-    out <- freshCVar "cmp_out"
-    nbShp <- freshCVar "cmp_nbshp"
-    nbNum <- freshCVar "cmp_nbnum"
-    nbNum1 <- freshCVar "cmp_nbnum1"
-    nb <- freshCVar "cmp_nb"
-    cnt <- freshCVar "cmp_cnt"
-    off <- freshCVar "cmp_off"
-    b <- freshCVar "cmp_b"
-    lo <- freshCVar "cmp_lo"
-    hi0 <- freshCVar "cmp_hi0"
-    hiLt <- freshCVar "cmp_hilt"
-    hi <- freshCVar "cmp_hi"
-    len <- freshCVar "cmp_len"
-    k <- freshCVar "cmp_k"
-    i <- freshCVar "cmp_i"
-    gi <- freshCVar "cmp_gi"
-    c0 <- freshCVar "cmp_c0"
-    c1 <- freshCVar "cmp_c1"
-    b2 <- freshCVar "cmp_b2"
-    lo2 <- freshCVar "cmp_lo2"
-    hi02 <- freshCVar "cmp_hi02"
-    hiLt2 <- freshCVar "cmp_hilt2"
-    hi2 <- freshCVar "cmp_hi2"
-    len2 <- freshCVar "cmp_len2"
-    k2 <- freshCVar "cmp_k2"
-    gi2 <- freshCVar "cmp_gi2"
-    p0 <- freshCVar "cmp_p0"
-    p1 <- freshCVar "cmp_p1"
-    sb <- freshCVar "cmp_sb"
-    sbPrev <- freshCVar "cmp_sbprev"
-    offPrev <- freshCVar "cmp_offprev"
-    cntPrev <- freshCVar "cmp_cntprev"
-    offCur <- freshCVar "cmp_offcur"
-    hasBlocks <- freshCVar "cmp_hasblocks"
-    lastB <- freshCVar "cmp_lastb"
-    offLast <- freshCVar "cmp_offlast"
-    cntLast <- freshCVar "cmp_cntlast"
-    total <- freshCVar "cmp_total"
-    tailN <- freshCVar "cmp_tailn"
-    j <- freshCVar "cmp_j"
-    tj <- freshCVar "cmp_tj"
-    tailIx <- freshCVar "cmp_tailix"
-    mapM_ (`registerCType` CTInt64)
-      [ n, nbNum, nbNum1, nb, b, lo, hi0, hi, len, k, i, c0, c1, b2, lo2, hi02, hi2, len2, k2
-      , p0, p1, sb, sbPrev, offPrev, cntPrev, offCur, lastB, offLast, cntLast, total, tailN, j, tj, tailIx ]
-    mapM_ (`registerCType` CTBool) [hiLt, hiLt2, gi, gi2, hasBlocks]
-    registerCType shp CTTuple
-    registerCType nbShp CTTuple
-    registerCType cnt (CTArray CTInt64)
-    registerCType off (CTArray CTInt64)
-    registerArrayOf out elemTy
-    -- Compacting arrays of arrays stays serial (see 'storesArrays').
-    let par
-          | hasArrayLeaves elemTy = Serial
-          | otherwise = Parallel (ParallelSpec ParallelGeneric Nothing Nothing)
-        blk = AInt compactBlock
-        -- [lo, hi) of block bv, clamped to n.
-        bounds bv lov hi0v hiLtv hiv lenv =
-          [ SAssign lov (RBinOp CMul (AVar bv) blk)
-          , SAssign hi0v (RBinOp CAdd (AVar lov) blk)
-          , SAssign hiLtv (RBinOp CLt (AVar hi0v) (AVar n))
-          , SIf (AVar hiLtv) [SAssign hiv (RAtom (AVar hi0v))] [SAssign hiv (RAtom (AVar n))]
-          , SAssign lenv (RBinOp CSub (AVar hiv) (AVar lov))
-          ]
-    pure
-      ( sz ++ sg ++ sx ++
-        [ SAssign shp (RArrayShape ag)
-        , SAssign n (RShapeSize (AVar shp))
-        , SAssign out (RArrayAlloc (AVar shp))
-        , SAssign nbNum (RBinOp CAdd (AVar n) (AInt (compactBlock - 1)))
-        , SAssign nb (RBinOp CDiv (AVar nbNum) blk)
-        , SAssign nbShp (RTuple [AVar nb])
-        , SAssign cnt (RArrayAlloc (AVar nbShp))
-        , SAssign off (RArrayAlloc (AVar nbShp))
-        -- 1. count per block
-        , SLoop (LoopSpec [b] [IVar nb] par Nothing LoopPlain [])
-            ( bounds b lo hi0 hiLt hi len ++
-              [ SArrayWrite (AVar cnt) (AVar b) (AInt 0)
-              , SLoop (LoopSpec [k] [IVar len] Serial Nothing LoopPlain [])
-                  [ SAssign i (RBinOp CAdd (AVar lo) (AVar k))
-                  , SAssign gi (RArrayLoad ag (AVar i))
-                  , SIf (AVar gi)
-                      [ SAssign c0 (RArrayLoad (AVar cnt) (AVar b))
-                      , SAssign c1 (RBinOp CAdd (AVar c0) (AInt 1))
-                      , SArrayWrite (AVar cnt) (AVar b) (AVar c1)
-                      ]
-                      []
-                  ]
-              ] )
-        -- 2. exclusive scan of the block counts, and the total
-        , SAssign hasBlocks (RBinOp CLt (AInt 0) (AVar nb))
-        , SIf (AVar hasBlocks)
-            [ SArrayWrite (AVar off) (AInt 0) (AInt 0)
-            , SAssign nbNum1 (RBinOp CSub (AVar nb) (AInt 1))
-            , SLoop (LoopSpec [sb] [IVar nbNum1] Serial Nothing LoopPlain [])
-                [ SAssign sbPrev (RAtom (AVar sb))
-                , SAssign offPrev (RArrayLoad (AVar off) (AVar sbPrev))
-                , SAssign cntPrev (RArrayLoad (AVar cnt) (AVar sbPrev))
-                , SAssign offCur (RBinOp CAdd (AVar offPrev) (AVar cntPrev))
-                , SAssign tj (RBinOp CAdd (AVar sb) (AInt 1))
-                , SArrayWrite (AVar off) (AVar tj) (AVar offCur)
-                ]
-            , SAssign lastB (RBinOp CSub (AVar nb) (AInt 1))
-            , SAssign offLast (RArrayLoad (AVar off) (AVar lastB))
-            , SAssign cntLast (RArrayLoad (AVar cnt) (AVar lastB))
-            , SAssign total (RBinOp CAdd (AVar offLast) (AVar cntLast))
-            ]
-            [ SAssign total (RAtom (AInt 0)) ]
-        -- 3. copy each block's kept elements, in order, to its offset
-        , SLoop (LoopSpec [b2] [IVar nb] par Nothing LoopPlain [])
-            ( bounds b2 lo2 hi02 hiLt2 hi2 len2 ++
-              [ SLoop (LoopSpec [k2] [IVar len2] Serial Nothing LoopPlain [])
-                  [ SAssign i2 (RBinOp CAdd (AVar lo2) (AVar k2))
-                  , SAssign gi2 (RArrayLoad ag (AVar i2))
-                  , SIf (AVar gi2)
-                      ( [ SAssign p0 (RArrayLoad (AVar off) (AVar b2)) ]
-                        ++ readXi ++
-                        [ SArrayWrite (AVar out) (AVar p0) (AVar xi)
-                        , SAssign p1 (RBinOp CAdd (AVar p0) (AInt 1))
-                        , SArrayWrite (AVar off) (AVar b2) (AVar p1)
-                        ] )
-                      []
-                  ]
-              ] )
-        -- 4. the filler tail
-        , SAssign tailN (RBinOp CSub (AVar n) (AVar total))
-        , SLoop (LoopSpec [j] [IVar tailN] par Nothing LoopPlain [])
-            [ SAssign tailIx (RBinOp CAdd (AVar total) (AVar j))
-            , SArrayWrite (AVar out) (AVar tailIx) az
-            ]
-        ]
-      , AVar out
-      )
+  -- Bindings around an operand scope over the whole filter instead (names are
+  -- unique), so that a generate under them is still recognised.
+  EFilter a m (ELetIn la dec g) xsExp -> lowerExp (ELetIn la dec (EFilter a m g xsExp))
+  EFilter a m gExp (ELetIn la dec xs) -> lowerExp (ELetIn la dec (EFilter a m gExp xs))
+  EFilter _ _ gExp xsExp -> case filterRowsOf gExp of
+    Just (gShp, gFn) -> lowerFilterRows gShp gFn xsExp
+    Nothing -> lowerFilterFlat gExp xsExp
 
   EShapeOf _ arrExp -> do
     (sa, aa) <- lowerExp arrExp
@@ -4658,9 +4504,347 @@ binopResultCType op = case op of
   CGtF  -> Just CTBool;   CGeF  -> Just CTBool
 
 -- | Lower a unary math function (Float -> Float) to a CFG RUnOp.
--- | Elements per block in the parallel compaction lowering.
-compactBlock :: Integer
-compactBlock = 4096
+-- | Lower a filter over its source's flat row-major index space, in blocks of
+-- 'filterBlock' elements.
+lowerFilterFlat :: Exp Range -> Exp Range -> LowerM ([Stmt], Atom)
+lowerFilterFlat gExp xsExp = do
+  -- Stable parallel filter in three phases over blocks of 'filterBlock'
+  -- elements:
+  --   1. (parallel over blocks) cnt[b] := number of kept elements in b
+  --   2. (serial over blocks)   off[b] := exclusive prefix sum of cnt; the
+  --      total is the result's length, so the result is allocated here
+  --   3. (parallel over blocks) copy b's kept elements to off[b].. in order
+  -- Both modes lower this way: a source-order result is one of the orders
+  -- an unordered filter may produce.
+  --
+  -- Only phase 3 reads the source, once per kept element, so a 1-D
+  -- 'EGenerate' source is not materialised: its index function is inlined
+  -- there, evaluating each element at most once.  The size comes from the
+  -- guard, which has the source's shape.
+  (sg, ag) <- lowerExp gExp
+  i2 <- freshCVar "flt_i2"
+  xi <- freshCVar "flt_xi"
+  registerCType i2 CTInt64
+  mGenFn <- peelToGenerate1D xsExp
+  (sx, readXi) <- case mGenFn of
+    Just genFn -> do
+      stmts <- inlineArrayFn1D genFn i2 xi
+      (hoisted, perElem) <- hoistZeroArgValueProcCallsWith sg stmts
+      pure (hoisted, perElem)
+    Nothing -> do
+      (sxs, ax) <- lowerExp xsExp
+      xsTy <- ctypeOfAtom ax
+      case xsTy of
+        CTArray t -> registerCType xi t
+        _         -> pure ()
+      pure (sxs, [SAssign xi (RArrayLoad ax (AVar i2))])
+  elemTy <- ctypeOfAtom (AVar xi)
+  shp <- freshCVar "flt_shp"
+  n <- freshCVar "flt_n"
+  outShp <- freshCVar "flt_outshp"
+  out <- freshCVar "flt_out"
+  nbShp <- freshCVar "flt_nbshp"
+  nbNum <- freshCVar "flt_nbnum"
+  nbNum1 <- freshCVar "flt_nbnum1"
+  nb <- freshCVar "flt_nb"
+  cnt <- freshCVar "flt_cnt"
+  off <- freshCVar "flt_off"
+  b <- freshCVar "flt_b"
+  lo <- freshCVar "flt_lo"
+  hi0 <- freshCVar "flt_hi0"
+  hiLt <- freshCVar "flt_hilt"
+  hi <- freshCVar "flt_hi"
+  len <- freshCVar "flt_len"
+  k <- freshCVar "flt_k"
+  i <- freshCVar "flt_i"
+  gi <- freshCVar "flt_gi"
+  c0 <- freshCVar "flt_c0"
+  c1 <- freshCVar "flt_c1"
+  b2 <- freshCVar "flt_b2"
+  lo2 <- freshCVar "flt_lo2"
+  hi02 <- freshCVar "flt_hi02"
+  hiLt2 <- freshCVar "flt_hilt2"
+  hi2 <- freshCVar "flt_hi2"
+  len2 <- freshCVar "flt_len2"
+  k2 <- freshCVar "flt_k2"
+  gi2 <- freshCVar "flt_gi2"
+  p0 <- freshCVar "flt_p0"
+  p1 <- freshCVar "flt_p1"
+  sb <- freshCVar "flt_sb"
+  sbPrev <- freshCVar "flt_sbprev"
+  offPrev <- freshCVar "flt_offprev"
+  cntPrev <- freshCVar "flt_cntprev"
+  offCur <- freshCVar "flt_offcur"
+  hasBlocks <- freshCVar "flt_hasblocks"
+  lastB <- freshCVar "flt_lastb"
+  offLast <- freshCVar "flt_offlast"
+  cntLast <- freshCVar "flt_cntlast"
+  total <- freshCVar "flt_total"
+  tj <- freshCVar "flt_tj"
+  mapM_ (`registerCType` CTInt64)
+    [ n, nbNum, nbNum1, nb, b, lo, hi0, hi, len, k, i, c0, c1, b2, lo2, hi02, hi2, len2, k2
+    , p0, p1, sb, sbPrev, offPrev, cntPrev, offCur, lastB, offLast, cntLast, total, tj ]
+  mapM_ (`registerCType` CTBool) [hiLt, hiLt2, gi, gi2, hasBlocks]
+  registerCType shp CTTuple
+  registerCType outShp CTTuple
+  registerCType nbShp CTTuple
+  registerCType cnt (CTArray CTInt64)
+  registerCType off (CTArray CTInt64)
+  registerArrayOf out elemTy
+  -- Filtering arrays of arrays stays serial (see 'storesArrays').
+  let par
+        | hasArrayLeaves elemTy = Serial
+        | otherwise = Parallel (ParallelSpec ParallelGeneric Nothing Nothing)
+      blk = AInt filterBlock
+      -- [lo, hi) of block bv, clamped to n.
+      bounds bv lov hi0v hiLtv hiv lenv =
+        [ SAssign lov (RBinOp CMul (AVar bv) blk)
+        , SAssign hi0v (RBinOp CAdd (AVar lov) blk)
+        , SAssign hiLtv (RBinOp CLt (AVar hi0v) (AVar n))
+        , SIf (AVar hiLtv) [SAssign hiv (RAtom (AVar hi0v))] [SAssign hiv (RAtom (AVar n))]
+        , SAssign lenv (RBinOp CSub (AVar hiv) (AVar lov))
+        ]
+  pure
+    ( sg ++ sx ++
+      [ SAssign shp (RArrayShape ag)
+      , SAssign n (RShapeSize (AVar shp))
+      , SAssign nbNum (RBinOp CAdd (AVar n) (AInt (filterBlock - 1)))
+      , SAssign nb (RBinOp CDiv (AVar nbNum) blk)
+      , SAssign nbShp (RTuple [AVar nb])
+      , SAssign cnt (RArrayAlloc (AVar nbShp))
+      , SAssign off (RArrayAlloc (AVar nbShp))
+      -- 1. count per block
+      , SLoop (LoopSpec [b] [IVar nb] par Nothing LoopPlain [])
+          ( bounds b lo hi0 hiLt hi len ++
+            [ SArrayWrite (AVar cnt) (AVar b) (AInt 0)
+            , SLoop (LoopSpec [k] [IVar len] Serial Nothing LoopPlain [])
+                [ SAssign i (RBinOp CAdd (AVar lo) (AVar k))
+                , SAssign gi (RArrayLoad ag (AVar i))
+                , SIf (AVar gi)
+                    [ SAssign c0 (RArrayLoad (AVar cnt) (AVar b))
+                    , SAssign c1 (RBinOp CAdd (AVar c0) (AInt 1))
+                    , SArrayWrite (AVar cnt) (AVar b) (AVar c1)
+                    ]
+                    []
+                ]
+            ] )
+      -- 2. exclusive scan of the block counts, and the total
+      , SAssign hasBlocks (RBinOp CLt (AInt 0) (AVar nb))
+      , SIf (AVar hasBlocks)
+          [ SArrayWrite (AVar off) (AInt 0) (AInt 0)
+          , SAssign nbNum1 (RBinOp CSub (AVar nb) (AInt 1))
+          , SLoop (LoopSpec [sb] [IVar nbNum1] Serial Nothing LoopPlain [])
+              [ SAssign sbPrev (RAtom (AVar sb))
+              , SAssign offPrev (RArrayLoad (AVar off) (AVar sbPrev))
+              , SAssign cntPrev (RArrayLoad (AVar cnt) (AVar sbPrev))
+              , SAssign offCur (RBinOp CAdd (AVar offPrev) (AVar cntPrev))
+              , SAssign tj (RBinOp CAdd (AVar sb) (AInt 1))
+              , SArrayWrite (AVar off) (AVar tj) (AVar offCur)
+              ]
+          , SAssign lastB (RBinOp CSub (AVar nb) (AInt 1))
+          , SAssign offLast (RArrayLoad (AVar off) (AVar lastB))
+          , SAssign cntLast (RArrayLoad (AVar cnt) (AVar lastB))
+          , SAssign total (RBinOp CAdd (AVar offLast) (AVar cntLast))
+          ]
+          [ SAssign total (RAtom (AInt 0)) ]
+      , SAssign outShp (RTuple [AVar total])
+      , SAssign out (RArrayAlloc (AVar outShp))
+      -- 3. copy each block's kept elements, in order, to its offset
+      , SLoop (LoopSpec [b2] [IVar nb] par Nothing LoopPlain [])
+          ( bounds b2 lo2 hi02 hiLt2 hi2 len2 ++
+            [ SLoop (LoopSpec [k2] [IVar len2] Serial Nothing LoopPlain [])
+                [ SAssign i2 (RBinOp CAdd (AVar lo2) (AVar k2))
+                , SAssign gi2 (RArrayLoad ag (AVar i2))
+                , SIf (AVar gi2)
+                    ( [ SAssign p0 (RArrayLoad (AVar off) (AVar b2)) ]
+                      ++ readXi ++
+                      [ SArrayWrite (AVar out) (AVar p0) (AVar xi)
+                      , SAssign p1 (RBinOp CAdd (AVar p0) (AInt 1))
+                      , SArrayWrite (AVar off) (AVar b2) (AVar p1)
+                      ] )
+                    []
+                ]
+            ] )
+      ]
+    , AVar out
+    )
+
+-- | A filter operand that is a generate of rank two or more, possibly
+-- reshaped: its shape and index function.  (A filter's result is in row-major
+-- order, which a reshape keeps.)
+filterRowsOf :: Exp Range -> Maybe (Exp Range, Exp Range)
+filterRowsOf expr = case expr of
+  EReshape _ _ e@EGenerate {} -> filterRowsOf e
+  EGenerate _ shp fn
+    | maybe False (>= 2) (shapeRankExp shp) -> Just (shp, fn)
+  _ -> Nothing
+
+-- | Two shape vectors written with the same variables and literals.
+sameShapeExp :: Exp a -> Exp a -> Bool
+sameShapeExp a b = case (a, b) of
+  (EVec _ xs, EVec _ ys) -> length xs == length ys && and (zipWith same xs ys)
+  _ -> False
+  where
+    same (EVar _ x) (EVar _ y) = x == y
+    same (EInt _ x) (EInt _ y) = x == y
+    same _ _ = False
+
+-- | Filter whose guard is @generate sh g@ with @sh@ of rank two or more.  The
+-- blocks are the rows of @sh@'s last axis, in order, so the result is the same
+-- as 'lowerFilterFlat''s: the kept elements in source order.  The guard is
+-- never materialised.  Each row's column loop has the form
+-- "Language.Hydrangea.GuardBounds" looks for: a row-major index, the guard
+-- computed from it, and @if guard then ...@.  So a guard with a conjunct
+-- @k < e(row)@ runs each row only over its first @e(row)@ columns, and a
+-- ragged rectangle costs its live cells, not its area.
+lowerFilterRows :: Exp Range -> Exp Range -> Exp Range -> LowerM ([Stmt], Atom)
+lowerFilterRows gShpExp gFn xsExp = do
+  (ss, ashp) <- lowerExp gShpExp
+  idx1 <- freshCVar "flt_idx"
+  idx2 <- freshCVar "flt_idx2"
+  mapM_ (`registerCType` CTTuple) [idx1, idx2]
+  gi1 <- freshCVar "flt_gi"
+  gi2 <- freshCVar "flt_gi2"
+  flat1 <- freshCVar "flt_flat"
+  flat2 <- freshCVar "flt_flat2"
+  xi <- freshCVar "flt_xi"
+  g1 <- inlineArrayFn gFn idx1 gi1
+  g2 <- inlineArrayFn gFn idx2 gi2
+  (sx, readX) <- case filterRowsOf xsExp of
+    Just (xShp, xFn) | sameShapeExp xShp gShpExp -> do
+      st <- inlineArrayFn xFn idx2 xi
+      pure ([], st)
+    _ -> do
+      mGen <- peelToGenerate1D xsExp
+      case mGen of
+        Just genFn -> do
+          st <- inlineArrayFn1D genFn flat2 xi
+          pure ([], st)
+        Nothing -> do
+          (sxs, ax) <- lowerExp xsExp
+          xsTy <- ctypeOfAtom ax
+          case xsTy of
+            CTArray t -> registerCType xi t
+            _ -> pure ()
+          pure (sxs, [SAssign xi (RArrayLoad ax (AVar flat2))])
+  let prior = ss ++ sx
+  (h1, g1') <- hoistZeroArgValueProcCallsWith prior g1
+  (h2, g2') <- hoistZeroArgValueProcCallsWith (prior ++ h1) g2
+  (h3, readX') <- hoistZeroArgValueProcCallsWith (prior ++ h1 ++ h2) readX
+  elemTy <- ctypeOfAtom (AVar xi)
+  initShp <- freshCVar "flt_initshp"
+  rows <- freshCVar "flt_rows"
+  w <- freshCVar "flt_w"
+  outShp <- freshCVar "flt_outshp"
+  out <- freshCVar "flt_out"
+  rowsShp <- freshCVar "flt_rowshp"
+  cnt <- freshCVar "flt_cnt"
+  off <- freshCVar "flt_off"
+  b <- freshCVar "flt_b"
+  base <- freshCVar "flt_base"
+  k <- freshCVar "flt_k"
+  c0 <- freshCVar "flt_c0"
+  c1 <- freshCVar "flt_c1"
+  b2 <- freshCVar "flt_b2"
+  base2 <- freshCVar "flt_base2"
+  k2 <- freshCVar "flt_k2"
+  p0 <- freshCVar "flt_p0"
+  p1 <- freshCVar "flt_p1"
+  sb <- freshCVar "flt_sb"
+  nr1 <- freshCVar "flt_nr1"
+  offPrev <- freshCVar "flt_offprev"
+  cntPrev <- freshCVar "flt_cntprev"
+  offCur <- freshCVar "flt_offcur"
+  sb1 <- freshCVar "flt_sb1"
+  hasRows <- freshCVar "flt_hasrows"
+  lastR <- freshCVar "flt_lastr"
+  offLast <- freshCVar "flt_offlast"
+  cntLast <- freshCVar "flt_cntlast"
+  total <- freshCVar "flt_total"
+  mapM_ (`registerCType` CTInt64)
+    [ rows, w, b, base, k, c0, c1, b2, base2, k2, p0, p1, sb, nr1, offPrev, cntPrev
+    , offCur, sb1, lastR, offLast, cntLast, total, flat1, flat2 ]
+  registerCType hasRows CTBool
+  mapM_ (`registerCType` CTTuple) [initShp, outShp, rowsShp]
+  registerCType cnt (CTArray CTInt64)
+  registerCType off (CTArray CTInt64)
+  registerArrayOf out elemTy
+  let serialOnly = hasArrayLeaves elemTy
+      -- Rows can differ in length by orders of magnitude.
+      parRows
+        | serialOnly = Serial
+        | otherwise = Parallel (ParallelSpec ParallelGeneric (Just "schedule(dynamic, 64)") Nothing)
+      -- At rank 2 the index is (row, column) itself: no division.
+      rowIndex flatV idxV rowV baseV kv =
+        [ SAssign flatV (RBinOp CAdd (AVar baseV) (AVar kv))
+        , SAssign idxV (if shapeRankExp gShpExp == Just 2
+                          then RTuple [AVar rowV, AVar kv]
+                          else RFlatToNd (AVar flatV) ashp)
+        ]
+  pure
+    ( ss ++ sx ++ h1 ++ h2 ++ h3 ++
+      [ SAssign initShp (RShapeInit ashp)
+      , SAssign rows (RShapeSize (AVar initShp))
+      , SAssign w (RShapeLast ashp)
+      , SAssign rowsShp (RTuple [AVar rows])
+      , SAssign cnt (RArrayAlloc (AVar rowsShp))
+      , SAssign off (RArrayAlloc (AVar rowsShp))
+      -- 1. count per row
+      , SLoop (LoopSpec [b] [IVar rows] parRows Nothing LoopPlain [])
+          [ SAssign base (RBinOp CMul (AVar b) (AVar w))
+          , SArrayWrite (AVar cnt) (AVar b) (AInt 0)
+          , SLoop (LoopSpec [k] [IVar w] Serial Nothing LoopPlain [])
+              ( rowIndex flat1 idx1 b base k ++ g1' ++
+                [ SIf (AVar gi1)
+                    [ SAssign c0 (RArrayLoad (AVar cnt) (AVar b))
+                    , SAssign c1 (RBinOp CAdd (AVar c0) (AInt 1))
+                    , SArrayWrite (AVar cnt) (AVar b) (AVar c1)
+                    ]
+                    []
+                ] )
+          ]
+      -- 2. exclusive scan of the row counts, and the total
+      , SAssign hasRows (RBinOp CLt (AInt 0) (AVar rows))
+      , SIf (AVar hasRows)
+          [ SArrayWrite (AVar off) (AInt 0) (AInt 0)
+          , SAssign nr1 (RBinOp CSub (AVar rows) (AInt 1))
+          , SLoop (LoopSpec [sb] [IVar nr1] Serial Nothing LoopPlain [])
+              [ SAssign offPrev (RArrayLoad (AVar off) (AVar sb))
+              , SAssign cntPrev (RArrayLoad (AVar cnt) (AVar sb))
+              , SAssign offCur (RBinOp CAdd (AVar offPrev) (AVar cntPrev))
+              , SAssign sb1 (RBinOp CAdd (AVar sb) (AInt 1))
+              , SArrayWrite (AVar off) (AVar sb1) (AVar offCur)
+              ]
+          , SAssign lastR (RBinOp CSub (AVar rows) (AInt 1))
+          , SAssign offLast (RArrayLoad (AVar off) (AVar lastR))
+          , SAssign cntLast (RArrayLoad (AVar cnt) (AVar lastR))
+          , SAssign total (RBinOp CAdd (AVar offLast) (AVar cntLast))
+          ]
+          [ SAssign total (RAtom (AInt 0)) ]
+      , SAssign outShp (RTuple [AVar total])
+      , SAssign out (RArrayAlloc (AVar outShp))
+      -- 3. copy each row's kept elements, in order, to its offset
+      , SLoop (LoopSpec [b2] [IVar rows] parRows Nothing LoopPlain [])
+          [ SAssign base2 (RBinOp CMul (AVar b2) (AVar w))
+          , SLoop (LoopSpec [k2] [IVar w] Serial Nothing LoopPlain [])
+              ( rowIndex flat2 idx2 b2 base2 k2 ++ g2' ++
+                [ SIf (AVar gi2)
+                    ( [ SAssign p0 (RArrayLoad (AVar off) (AVar b2)) ]
+                      ++ readX' ++
+                      [ SArrayWrite (AVar out) (AVar p0) (AVar xi)
+                      , SAssign p1 (RBinOp CAdd (AVar p0) (AInt 1))
+                      , SArrayWrite (AVar off) (AVar b2) (AVar p1)
+                      ] )
+                    []
+                ] )
+          ]
+      ]
+    , AVar out
+    )
+
+-- | Elements per block in the parallel filter lowering.
+filterBlock :: Integer
+filterBlock = 4096
 
 lowerMathUnOp :: UnOp -> Exp Range -> LowerM ([Stmt], Atom)
 lowerMathUnOp op e = do

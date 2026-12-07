@@ -81,6 +81,9 @@ spec = describe "pretty printer" $ do
           , ("replicate and slice", "let a = generate [4] (fn [i] => i)\nlet b = replicate [2, All] a\nlet c = slice [[1, 2]] a")
           , ("stencil boundaries", "let a = fill [5] 1.0\nlet b = stencil (constant 0.0) (fn acc => acc (-1) +. acc 1) a\nlet c = stencil clamp (fn acc => acc 0) a")
           , ("iterate_until", "let a = iterate_until 100 0 (fn x => x + 1) (fn x => x >= 7)")
+          , ("filters", "let g = fill [3] true\nlet a = filter_stable g (fill [3] 1)\nlet b = filter_unordered g (map (fn x => x + 1) (fill [3] 1))")
+          , ("unpack", "let a = unpack [k] xs = filter_stable (fill [3] true) (fill [3] 1) in reduce (+) k xs")
+          , ("unpack as an operand", "let d = filter_stable (fill [3] true) (fill [3] 1)\nlet a = (unpack [k] xs = d in unpack [j] ys = d in k + j) * 2")
           , ("regroup declaration", "let regroup mx a b = if a < b then b else a")
           ]
     forM_ cases $ \(name, src) ->

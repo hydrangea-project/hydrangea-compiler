@@ -747,14 +747,13 @@ scalarizeIteratePairs = go
               (\v -> v `elem` deadVars || (v /= lv && v `elem` leafVars))
               (S.toList (usedVarsAtom a))
       guard (not (any badLeafAtom leaves))
-      -- Shapes of the carried arrays are iterate-invariant (an iterate step
-      -- preserves its state shape — the same assumption the single-array
-      -- ping-pong hoist makes), so their reads can move before the loop,
-      -- where invariant-branch unswitching can reach the boundary guards
-      -- computed from them.
-      let isCarriedShape s = case s of
+      -- A component whose shape every step keeps has a loop-invariant shape, so
+      -- its shape reads can move before the loop, where invariant-branch
+      -- unswitching can reach the boundary guards computed from them.
+      let keepsShape = S.fromList [lv | (lv, AVar next) <- leaves, iterateKeepsShape mid lv next]
+          isCarriedShape s = case s of
             SAssign sv (RArrayShape (AVar v)) ->
-              v `elem` leafVars && singleDef sv
+              v `S.member` keepsShape && singleDef sv
             _ -> False
           (shapeStmts, midRest) = partition isCarriedShape mid
           -- The root level rebuilds straight into @cur@; @root@ dies.
@@ -885,6 +884,45 @@ restructureIterateBody spec body = do
       skip = S.fromList [shapeIdx, allocIdx]
   mkResult skip [shapeStmt, allocStmt]
 
+-- | Does an iterate body that ends with @cur = next@ give @next@ the shape of
+-- @cur@?  A filter's result has a new length on every trip, and a step may
+-- also return, say, a smaller @generate@.  So every array that reaches @next@
+-- must be @cur@ itself or allocated with a shape read from such an array.
+iterateKeepsShape :: [Stmt] -> CVar -> CVar -> Bool
+iterateKeepsShape body cur next = arr S.empty next
+  where
+    defs = collect body
+    collect = foldr (M.unionWith (++) . stmtDefs) M.empty
+    stmtDefs st = case st of
+      SAssign v rhs      -> M.singleton v [rhs]
+      SLoop _ b          -> collect b
+      SParallelRegion b  -> collect b
+      SIf _ thn els      -> M.unionWith (++) (collect thn) (collect els)
+      _                  -> M.empty
+    defsOf v = M.findWithDefault [] v defs
+
+    arr seen v
+      | v == cur || v `S.member` seen = True
+      | otherwise = not (null (defsOf v)) && all (arrRHS (S.insert v seen)) (defsOf v)
+    arrRHS seen rhs = case rhs of
+      RAtom (AVar w)                  -> arr seen w
+      RArrayCopy (AVar w)             -> arr seen w
+      RCall "hyd_array_own" [AVar w]  -> arr seen w
+      RArrayAlloc (AVar shp)          -> shape seen shp
+      _                               -> False
+    shape seen shp
+      | shp `S.member` seen = True
+      | otherwise = not (null (defsOf shp)) && all (shapeRHS (S.insert shp seen)) (defsOf shp)
+    shapeRHS seen rhs = case rhs of
+      RArrayShape (AVar w)  -> arr seen w
+      RAtom (AVar w)        -> shape seen w
+      RTuple as             -> and (zipWith (extent seen) [0 ..] as)
+      _                     -> False
+    -- Component @i@ of a shape tuple.
+    extent seen i a = case a of
+      AVar v | [RProj j (AVar shp)] <- defsOf v -> i == j && shape seen shp
+      _ -> False
+
 -- | The swap that ends a double-buffered iterate body:
 -- @tmp = cur; cur = next; next = tmp@.
 bufferSwap :: CVar -> CVar -> CVar -> [Stmt]
@@ -1010,12 +1048,13 @@ hoistLoopArrayTemps facts = go
           SParallelRegion b -> assigned b
           SIf _ thn els -> assigned thn <> assigned els
           _ -> S.empty
-        -- The shape of the iterate state (which keeps its shape from trip to
-        -- trip), of the state through @own@, or of an array the loop never
+        -- The shape of the iterate state, when it keeps its shape from trip to
+        -- trip, of the state through @own@, or of an array the loop never
         -- assigns.
         invariantShapeSource stmt = case stmt of
-          SAssign _ (RArrayShape (AVar src)) ->
-            src == state || src `S.member` ownedStateIn body || src `S.notMember` loopAssigned
+          SAssign _ (RArrayShape (AVar src))
+            | src == state || src `S.member` ownedStateIn body -> stateKeepsShape body
+            | otherwise -> src `S.notMember` loopAssigned
           _ -> False
 
     -- @own@ returns its argument or a copy of it, so its result has the
@@ -1034,6 +1073,12 @@ hoistLoopArrayTemps facts = go
             && shapeIx < length body
         Nothing ->
           False
+
+    stateKeepsShape :: [Stmt] -> Bool
+    stateKeepsShape stmts = case (splitBufferSwap stmts, reverse stmts) of
+      (Just _, _) -> True  -- 'restructureIterateBody' checked it
+      (_, SAssign cur (RAtom (AVar next)) : _) -> iterateKeepsShape stmts cur next
+      _ -> False
 
     iterateStateVar :: [Stmt] -> CVar
     iterateStateVar stmts = case (splitBufferSwap stmts, reverse stmts) of

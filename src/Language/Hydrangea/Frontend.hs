@@ -125,6 +125,7 @@ materializeExp e = case mapSubExps materializeExp e of
   EGather a i x -> EGather a (m i) (m x)
   EIndex a i x -> EIndex a i (m x)
   EAppend a x y -> EAppend a (m x) (m y)
+  EFilter a fm g x -> EFilter a fm (m g) (m x)
   ELetIn a (Dec da name [] mp mt rhs) body -> ELetIn a (Dec da name [] mp mt (m rhs)) body
   e' -> e'
   where
@@ -215,6 +216,7 @@ typeOfType ty = case unFix ty of
                                  cty <- typeOfType fieldTy
                                  pure (field, cty)) fields
   TyArrayF _ elt       -> CTArray <$> typeOfType elt
+  TyDynF elt           -> CTArray <$> typeOfType elt
   TyFunF _ _           -> Nothing
 
 -- | Convert a 'Polytype' to a 'CType'. Returns 'Nothing' if the type is
@@ -227,6 +229,7 @@ typeOfPolytype (Forall _ _ _) = Nothing
 rankOfType :: Type -> Maybe Int
 rankOfType ty = case unFix ty of
   TyArrayF shape _ -> Just (countCons shape)
+  TyDynF _ -> Just 1
   TyRefineF _ inner -> rankOfType inner
   _ -> Nothing
   where

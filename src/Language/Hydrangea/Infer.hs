@@ -96,6 +96,10 @@ pattern UTyRecord fields = UTerm (TyRecordF fields)
 pattern UTyArray :: UType -> UType -> UType
 pattern UTyArray shape elem = UTerm (TyArrayF shape elem)
 
+-- | Pattern synonym for a unification-level array of unknown length.
+pattern UTyDyn :: UType -> UType
+pattern UTyDyn elt = UTerm (TyDynF elt)
+
 -- | Pattern synonym for a named type variable in unification terms.
 pattern UTyVar :: Var -> UType
 pattern UTyVar v = UTerm (TyVarF v)
@@ -2072,19 +2076,21 @@ infer (ECheckIndex _ idx defVal arrExp) = do
   _ <- wrange (firstParam idx)    $ idxTy'    =:= sTy''
   _ <- wrange (firstParam defVal) $ defValTy' =:= eTy'
   return eTy'
-infer (ECompact _ _ z g xs) = do
-  -- z : a, g : Array[s, Bool], xs : Array[s, a]  gives  Array[s, a]
-  zTy <- infer z
+infer (EFilter _ _ g xs) = do
+  -- g : Array[s, Bool], xs : Array[s, a]  gives  Dyn a
   gTy <- infer g
   xsTy <- infer xs
   (_mXsVar, sXs, eXs) <- asArrayType (firstParam xs) xsTy
   (_mGVar, sG, eG) <- asArrayType (firstParam g) gTy
   _ <- wrange (firstParam g) $ sG =:= sXs
   _ <- wrange (firstParam g) $ eG =:= UTyBool
-  _ <- wrange (firstParam z) $ zTy =:= eXs
-  sXs' <- applyBindings sXs
-  eXs' <- applyBindings eXs
-  (_arrVar, arrTyOut) <- freshRefined (UTyArray sXs' eXs')
+  UTyDyn <$> applyBindings eXs
+infer (EOpenDyn _ e) = do
+  eTy <- infer e
+  elTy <- fresh
+  _ <- wrange (firstParam e) $ eTy =:= UTyDyn elTy
+  elTy' <- applyBindings elTy
+  (_arrVar, arrTyOut) <- freshRefined (UTyArray (UTyCons UTyInt UTyUnit) elTy')
   return arrTyOut
 infer (EStencil _ bnd fnExp arrExp) = do
   inferBnd bnd

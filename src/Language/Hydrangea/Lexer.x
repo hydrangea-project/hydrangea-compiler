@@ -76,8 +76,9 @@ tokens :-
 <0> index       { tok Index }
 <0> shape_of    { tok ShapeOf }
 <0> check_index { tok CheckIndex }
-<0> compact_stable { tok CompactStableTok }
-<0> compact_unordered { tok CompactUnorderedTok }
+<0> filter_stable { tok FilterStableTok }
+<0> filter_unordered { tok FilterUnorderedTok }
+<0> unpack { tok UnpackTok }
 <0> replicate   { tok Replicate }
 <0> slice       { tok Slice }
 <0> reshape     { tok Reshape }
@@ -334,8 +335,9 @@ data Token
   | Index
   | ShapeOf
   | CheckIndex
-  | CompactStableTok
-  | CompactUnorderedTok
+  | FilterStableTok
+  | FilterUnorderedTok
+  | UnpackTok
   | Replicate
   | Slice
   | Reshape

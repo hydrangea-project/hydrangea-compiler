@@ -153,7 +153,7 @@ let point_cloud_frame yaw_milli pitch_milli mode =
       (map route_of points)
       (map (let value_of p = point_packed yaw pitch p in value_of) points)
       (map keep_of points) in
-    map (let unpack v = unpack_color v in unpack) packed
+    map (fn v => unpack_color v) packed
   else if mode = 1 then
     let counts = scatter_guarded (+)
       (fill [num_pixels] 0)
@@ -167,4 +167,4 @@ let point_cloud_frame yaw_milli pitch_milli mode =
       (map route_of points)
       (map (let value_of p = point_packed_max yaw pitch p in value_of) points)
       (map keep_of points) in
-    map (let unpack v = unpack_color v in unpack) packed
+    map (fn v => unpack_color v) packed

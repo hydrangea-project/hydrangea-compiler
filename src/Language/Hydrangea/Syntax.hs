@@ -103,6 +103,7 @@ data TypeF f
   | TyPairF f f          -- ^ Heterogeneous product of two types; lowers to a C struct.
   | TyRecordF [(Var, f)] -- ^ Structural record with named fields in canonical order.
   | TyArrayF f f         -- ^ Array with a shape (inductive tuple) and an element type.
+  | TyDynF f             -- ^ One-dimensional array of unknown length.
   | TyFunF f f           -- ^ Function type.
   deriving (Functor, Foldable, Traversable, Generic1, Unifiable)
 
@@ -250,8 +251,8 @@ deriving instance (Show a) => Show (ScatterGenPhase a)
 deriving instance (Eq a)   => Eq   (ScatterGenPhase a)
 deriving instance (Ord a)  => Ord  (ScatterGenPhase a)
 
--- | Result order of a compaction ('ECompact').
-data CompactMode = CompactStable | CompactUnordered
+-- | Result order of a filter ('EFilter').
+data FilterMode = FilterStable | FilterUnordered
   deriving (Eq, Ord, Show)
 
 -- | Expression AST parameterised by an annotation @a@ (typically a source 'Range').
@@ -395,11 +396,17 @@ data Exp a
     EIndex a (Exp a) (Exp a)
   | -- | Check index into an array with default value: index, default value, array
     ECheckIndex a (Exp a) (Exp a) (Exp a)
-  | -- | Compaction of a 1-D array: order mode, filler, guard array, source.
-    -- @compact_stable z g xs@ and @compact_unordered z g xs@ put the elements
-    -- of @xs@ whose guard is true first (in source order, or in any order),
-    -- and fill the remaining cells with @z@.
-    ECompact a CompactMode (Exp a) (Exp a) (Exp a)
+  | -- | Filter: order mode, guard array, source array of the same shape.
+    -- @filter_stable g xs@ and @filter_unordered g xs@ have type @Dyn a@: the
+    -- elements of @xs@ whose guard is true, in row-major source order or in
+    -- any order, as a one-dimensional array with one cell per kept element.
+    -- Its length is not known statically, so it is only used through
+    -- 'EOpenDyn'.
+    EFilter a FilterMode (Exp a) (Exp a)
+  | -- | The array inside a @Dyn a@; the identity at runtime.  The parser
+    -- desugars @unpack [k] xs = e in body@ to
+    -- @let xs = \<open\> e in let k = proj 0 (shape_of xs) in body@.
+    EOpenDyn a (Exp a)
   | -- | Fill an array of the given shape with a constant value
     EFill a (Exp a) (Exp a)
   | -- | Extract the shape of an array as a tuple of integers
@@ -528,7 +535,8 @@ firstParam = \case
   EGather a _ _ -> a
   EIndex a _ _ -> a
   ECheckIndex a _ _ _ -> a
-  ECompact a _ _ _ _ -> a
+  EFilter a _ _ _ -> a
+  EOpenDyn a _ -> a
   EFill a _ _ -> a
   EShapeOf a _ -> a
   EReplicate a _ _ -> a
@@ -701,7 +709,8 @@ mapSubExps f e = case e of
   EGather a i arr -> EGather a (f i) (f arr)
   EIndex a i arr -> EIndex a (f i) (f arr)
   ECheckIndex a i d arr -> ECheckIndex a (f i) (f d) (f arr)
-  ECompact a m z g xs -> ECompact a m (f z) (f g) (f xs)
+  EFilter a m g xs -> EFilter a m (f g) (f xs)
+  EOpenDyn a e -> EOpenDyn a (f e)
   EFill a sz v -> EFill a (f sz) (f v)
   EShapeOf a arr -> EShapeOf a (f arr)
   EReplicate a dims arr -> EReplicate a (map shapeDim dims) (f arr)

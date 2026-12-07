@@ -164,7 +164,8 @@ freeVarsExp expr =
     EGather _ idx a -> freeVarsExp idx `S.union` freeVarsExp a
     EIndex _ i a -> freeVarsExp i `S.union` freeVarsExp a
     ECheckIndex _ i def a -> freeVarsExp i `S.union` freeVarsExp def `S.union` freeVarsExp a
-    ECompact _ _ i def a -> freeVarsExp i `S.union` freeVarsExp def `S.union` freeVarsExp a
+    EFilter _ _ g a -> freeVarsExp g `S.union` freeVarsExp a
+    EOpenDyn _ e -> freeVarsExp e
     EFill _ s v -> freeVarsExp s `S.union` freeVarsExp v
     EShapeOf _ a -> freeVarsExp a
     EReplicate _ dims a -> S.unions (map freeVarsShapeDim dims) `S.union` freeVarsExp a
@@ -272,7 +273,8 @@ boundVarsExp expr =
     EGather _ idx a -> boundVarsExp idx `S.union` boundVarsExp a
     EIndex _ i a -> boundVarsExp i `S.union` boundVarsExp a
     ECheckIndex _ i def a -> boundVarsExp i `S.union` boundVarsExp def `S.union` boundVarsExp a
-    ECompact _ _ i def a -> boundVarsExp i `S.union` boundVarsExp def `S.union` boundVarsExp a
+    EFilter _ _ g a -> boundVarsExp g `S.union` boundVarsExp a
+    EOpenDyn _ e -> boundVarsExp e
     EFill _ s v -> boundVarsExp s `S.union` boundVarsExp v
     EShapeOf _ a -> boundVarsExp a
     EReplicate _ dims a -> S.unions (map boundVarsShapeDim dims) `S.union` boundVarsExp a
@@ -384,7 +386,8 @@ countVarExp v expr =
     EGather _ idx a -> countVarExp v idx + countVarExp v a
     EIndex _ i a -> countVarExp v i + countVarExp v a
     ECheckIndex _ i def a -> countVarExp v i + countVarExp v def + countVarExp v a
-    ECompact _ _ i def a -> countVarExp v i + countVarExp v def + countVarExp v a
+    EFilter _ _ g a -> countVarExp v g + countVarExp v a
+    EOpenDyn _ e -> countVarExp v e
     EFill _ s val -> countVarExp v s + countVarExp v val
     EShapeOf _ a -> countVarExp v a
     EReplicate _ dims a -> sum (map (countVarShapeDim v) dims) + countVarExp v a
@@ -509,7 +512,8 @@ substExp v replacement expr =
     EGather a idx arr -> EGather a (substExp v replacement idx) (substExp v replacement arr)
     EIndex a idx arr -> EIndex a (substExp v replacement idx) (substExp v replacement arr)
     ECheckIndex a idx def arr -> ECheckIndex a (substExp v replacement idx) (substExp v replacement def) (substExp v replacement arr)
-    ECompact a m idx def arr -> ECompact a m (substExp v replacement idx) (substExp v replacement def) (substExp v replacement arr)
+    EFilter a m g arr -> EFilter a m (substExp v replacement g) (substExp v replacement arr)
+    EOpenDyn a e -> EOpenDyn a (substExp v replacement e)
     EFill a s val -> EFill a (substExp v replacement s) (substExp v replacement val)
     EShapeOf a arr -> EShapeOf a (substExp v replacement arr)
     EReplicate a dims arr -> EReplicate a (map (substShapeDim v replacement) dims) (substExp v replacement arr)
@@ -634,6 +638,7 @@ isArrayExp expr =
     EScatterPar {} -> True
     EAppend {} -> True
     EGather {} -> True
+    EOpenDyn {} -> True
     EFill {} -> True
     EShapeOf {} -> False
     EReplicate {} -> True
@@ -1221,7 +1226,8 @@ normExp expr =
     EGather a idx arr -> EGather a <$> normExp idx <*> normExp arr
     EIndex a idx arr -> EIndex a <$> normExp idx <*> normExp arr
     ECheckIndex a idx def arr -> ECheckIndex a <$> normExp idx <*> normExp def <*> normExp arr
-    ECompact a m idx def arr -> ECompact a m <$> normExp idx <*> normExp def <*> normExp arr
+    EFilter a m g arr -> EFilter a m <$> normExp g <*> normExp arr
+    EOpenDyn a e -> EOpenDyn a <$> normExp e
     EFill a s v -> EFill a <$> normExp s <*> normExp v
     EShapeOf a arr -> EShapeOf a <$> normExp arr
     EReplicate a dims arr -> EReplicate a <$> mapM normShapeDim dims <*> normExp arr
@@ -1492,7 +1498,8 @@ childExprs expr = case expr of
   EGather _ idx a -> [idx, a]
   EIndex _ i a -> [i, a]
   ECheckIndex _ i def a -> [i, def, a]
-  ECompact _ _ i def a -> [i, def, a]
+  EFilter _ _ g a -> [g, a]
+  EOpenDyn _ e -> [e]
   EFill _ s val -> [s, val]
   EShapeOf _ a -> [a]
   EReplicate _ _ a -> [a]
@@ -1759,7 +1766,8 @@ fuseOnce expr =
       arr' <- fuseOnce arr
       fuseIndex a idx' arr'
     ECheckIndex a idx def arr -> ECheckIndex a <$> fuseOnce idx <*> fuseOnce def <*> fuseOnce arr
-    ECompact a m idx def arr -> ECompact a m <$> fuseOnce idx <*> fuseOnce def <*> fuseOnce arr
+    EFilter a m g arr -> EFilter a m <$> fuseOnce g <*> fuseOnce arr
+    EOpenDyn a e -> EOpenDyn a <$> fuseOnce e
     EFill a s v -> EFill a <$> fuseOnce s <*> fuseOnce v
     EShapeOf a arr -> do
       arr' <- fuseOnce arr

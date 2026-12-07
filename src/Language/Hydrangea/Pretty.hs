@@ -80,6 +80,7 @@ instance (Pretty f) => Pretty (TypeF f) where
   pPrint (TyRecordF fields) =
     braces (sep (punctuate comma [text (unpack field) <+> text ":" <+> pPrint fieldTy | (field, fieldTy) <- fields]))
   pPrint (TyArrayF shape elt) = text "Array" <+> parens (pPrint shape) <+> pPrint elt
+  pPrint (TyDynF elt) = text "Dyn" <+> pPrint elt
   pPrint (TyFunF t1 t2) = pPrint t1 <+> text "->" <+> pPrint t2
 
 instance Pretty Type where
@@ -185,6 +186,11 @@ special ctx kw args = wrap ctx specialPrec (text kw <+> hsep args)
 commaList :: [Doc] -> Doc
 commaList = brackets . sep . punctuate comma
 
+-- | @unpack [k] xs = e in@
+unpackDoc :: BS.ByteString -> BS.ByteString -> Exp a -> Doc
+unpackDoc k xs e =
+  text "unpack" <+> brackets (text (unpack k)) <+> text (unpack xs) <+> text "=" <+> pprExp 0 e <+> text "in"
+
 pprExp :: Int -> Exp a -> Doc
 pprExp ctx expr = case expr of
   -- Literals.  The lexer has no negative literals (a leading '-' is prefix
@@ -220,6 +226,9 @@ pprExp ctx expr = case expr of
           EIfThen {} -> parens (pprExp 0 t)
           _          -> pprExp 0 t
      in wrap ctx 0 (text "if" <+> pprExp 0 c <+> text "then" <+> thenDoc <+> text "else" <+> pprExp 0 e)
+  ELetIn _ (Dec _ xs [] Nothing (DecAnn Nothing False) (EOpenDyn _ e))
+    (ELetIn _ (Dec _ k [] Nothing (DecAnn Nothing False) (EProj _ 0 (EShapeOf _ (EVar _ xs')))) body)
+      | xs == xs' -> wrap ctx 0 (unpackDoc k xs e <+> pprExp 0 body)
   ELetIn _ dec body ->
     wrap ctx 0 (text "let" <+> prettyDecNoLet dec <+> text "in" <+> pprExp 0 body)
   EBoundLetIn _ x boundE rhs body ->
@@ -277,9 +286,10 @@ pprExp ctx expr = case expr of
   EGather _ idxArr arr -> sp "gather" [atom idxArr, atom arr]
   EIndex _ idx arr -> sp "index" [atom idx, atom arr]
   ECheckIndex _ idx defVal arr -> sp "check_index" [atom idx, atom defVal, atom arr]
-  ECompact _ m z g xs ->
-    sp (case m of { CompactStable -> "compact_stable"; CompactUnordered -> "compact_unordered" })
-       [atom z, atom g, atom xs]
+  EFilter _ m g xs ->
+    sp (case m of { FilterStable -> "filter_stable"; FilterUnordered -> "filter_unordered" }) [atom g, atom xs]
+  -- Opening an array outside the form @unpack@ desugars to: name it and use it.
+  EOpenDyn _ e -> wrap ctx 0 (unpackDoc "n" "xs" e <+> text "xs")
   EFill _ shape val -> sp "fill" [atom shape, atom val]
   EShapeOf _ arr -> sp "shape_of" [atom arr]
   EReplicate _ dims arr -> sp "replicate" [commaList (map pPrint dims), atom arr]

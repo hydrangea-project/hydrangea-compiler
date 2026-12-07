@@ -69,8 +69,9 @@ import Language.Hydrangea.Syntax
   index      { L.RangedToken L.Index _ }
   shape_of   { L.RangedToken L.ShapeOf _ }
   check_index { L.RangedToken L.CheckIndex _ }
-  compact_stable { L.RangedToken L.CompactStableTok _ }
-  compact_unordered { L.RangedToken L.CompactUnorderedTok _ }
+  filter_stable { L.RangedToken L.FilterStableTok _ }
+  filter_unordered { L.RangedToken L.FilterUnorderedTok _ }
+  unpack { L.RangedToken L.UnpackTok _ }
   replicate  { L.RangedToken L.Replicate _ }
   slice      { L.RangedToken L.Slice _ }
   reshape    { L.RangedToken L.Reshape _ }
@@ -277,6 +278,9 @@ exp :: { Exp L.Range }
   -- Bound-annotated binding: let x bound E = rhs in body
   | let name bound atom '=' exp in exp
       { EBoundLetIn (L.rtRange $1 <-> info $8) (unName $2) $4 $6 $8 }
+  -- Open an array of unknown length: unpack [k] xs = e in body
+  | unpack '[' name ']' name '=' exp in exp
+      { mkUnpack (L.rtRange $1 <-> info $9) $3 $5 $7 $9 }
 
 expapp :: { Exp L.Range }
   : expapp atom              { EApp (info $1 <-> info $2) $1 $2 }
@@ -333,8 +337,8 @@ expspecial :: { Exp L.Range }
   | index atom atom            { EIndex (L.rtRange $1 <-> info $3) $2 $3 }
   | shape_of atom              { EShapeOf (L.rtRange $1 <-> info $2) $2 }
   | check_index atom atom atom { ECheckIndex (L.rtRange $1 <-> info $4) $2 $3 $4 }
-  | compact_stable atom atom atom { ECompact (L.rtRange $1 <-> info $4) CompactStable $2 $3 $4 }
-  | compact_unordered atom atom atom { ECompact (L.rtRange $1 <-> info $4) CompactUnordered $2 $3 $4 }
+  | filter_stable atom atom    { EFilter (L.rtRange $1 <-> info $3) FilterStable $2 $3 }
+  | filter_unordered atom atom { EFilter (L.rtRange $1 <-> info $3) FilterUnordered $2 $3 }
   | read_array atom atom       { EReadArray (L.rtRange $1 <-> info $3) $2 $3 }
   | read_array_float atom atom { EReadArrayFloat (L.rtRange $1 <-> info $3) $2 $3 }
   | write_array atom atom       { EWriteArray (L.rtRange $1 <-> info $3) $2 $3 }
@@ -509,6 +513,14 @@ mkTyVec ty1 ty2 =
       rebuild [] = tyUnit
       rebuild (t:ts) = tyCons t (rebuild ts)
     in rebuild (flatten ty1 ++ flatten ty2)
+
+-- | Desugar @unpack [k] xs = e in body@: bind @xs@ to the array inside @e@ and
+-- @k@ to its length.
+mkUnpack :: L.Range -> Name L.Range -> Name L.Range -> Exp L.Range -> Exp L.Range -> Exp L.Range
+mkUnpack r k xs e body =
+  let bind n rhs = ELetIn r (Dec (info n) (unName n) [] Nothing noDecAnn rhs)
+      len = EProj r 0 (EShapeOf r (EVar (info xs) (unName xs)))
+  in bind xs (EOpenDyn (info e) e) (bind k len body)
 
 -- | Desugar @iterate_until n init step stop@ into @iterate n init
 -- (fn s => if stop s then s else step s)@, naming the step after the token.

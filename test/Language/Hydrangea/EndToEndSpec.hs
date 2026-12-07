@@ -1338,42 +1338,42 @@ spec = do
         , "let main = reduce (fn acc x => acc +. x) 0.0 (map (fn x => x *. x) a)"
         ]
 
-  describe "Compaction" $ do
+  describe "Filter" $ do
 
-    it "compact_stable over several blocks keeps source order" $ withCC $
+    it "filter_stable over several blocks keeps source order" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let xs = generate [20011] (let f [i] = float_of i *. 0.5 in f)"
-        , "let r = compact_stable (0.0 -. 1.0) (generate [20011] (let f [i] = ((i * 7919) % 101) < 37 in f)) xs"
+        , "let r = filter_stable (generate [20011] (let f [i] = ((i * 7919) % 101) < 37 in f)) xs"
         ]
 
-    it "compact_unordered with keepers in different blocks" $ withCC $
+    it "filter_unordered with keepers in different blocks" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let xs = generate [9000] (let f [i] = i * 3 in f)"
-        , "let r = compact_unordered 0 (generate [9000] (let f [i] = (i % 4097) = 4096 in f)) xs"
+        , "let r = filter_unordered (generate [9000] (let f [i] = (i % 4097) = 4096 in f)) xs"
         ]
 
-    it "compaction that keeps nothing is all filler" $ withCC $
+    it "a filter that keeps nothing is empty" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let xs = generate [5000] (let f [i] = i in f)"
-        , "let r = compact_stable 7 (generate [5000] (let f [i] = false in f)) xs"
+        , "let r = filter_stable (generate [5000] (let f [i] = false in f)) xs"
         ]
 
-    it "compaction feeding a reduction" $ withCC $
+    it "filter feeding a reduction" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let xs = generate [9000] (let f [i] = i * 3 in f)"
-        , "let r = reduce (+) 0 (compact_unordered 0 (map (let f x = x % 2 = 0 in f) xs) xs)"
+        , "let r = unpack [k] ys = filter_unordered (map (let f x = x % 2 = 0 in f) xs) xs in reduce (+) k ys"
         ]
 
-    it "compact_stable of an inline generate" $ withCC $
+    it "filter_stable of an inline generate" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
-        [ "let r = compact_stable 0 (generate [10007] (let f [i] = ((i * 31) % 17) < 5 in f))"
+        [ "let r = filter_stable (generate [10007] (let f [i] = ((i * 31) % 17) < 5 in f))"
         , "          (generate [10007] (fn [v] => v))"
         ]
 
-    it "compact_unordered of an inline generate that reads another array" $ withCC $
+    it "filter_unordered of an inline generate that reads another array" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let xs = generate [9001] (let f [i] = float_of i *. 0.25 in f)"
-        , "let r = compact_unordered 0.0 (generate [9001] (let f [i] = (i % 3) = 1 in f))"
+        , "let r = filter_unordered (generate [9001] (let f [i] = (i % 3) = 1 in f))"
         , "          (generate [9001] (let h [i] = index [i] xs +. 1.0 in h))"
         ]
 
@@ -1381,10 +1381,56 @@ spec = do
       decs <- either (fail . ("parse: " ++)) pure $ readDecs $ BS.pack $ unlines
         [ "let main ="
         , "  let g = reify (generate [50000] (fn [i] => (i % 7) = 0)) in"
-        , "  compact_stable 0 g (generate [50000] (fn [v] => v * 2))" ]
+        , "  filter_stable g (generate [50000] (fn [v] => v * 2))" ]
       csrc <- compileToCOptParallelIO True decs
       -- guard, output, block counts, block offsets; no array for the source
       length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)) `shouldBe` 4
+
+    it "filters an array of rank two in row-major order" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let r = filter_stable (generate [60, 90] (fn [i, j] => j < (i * 7) % 31))"
+        , "          (generate [60, 90] (fn [i, j] => i * 100 + j))"
+        ]
+
+    it "filters an empty array" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let none = filter_stable (generate [10] (fn [i] => false)) (generate [10] (fn [i] => i))"
+        , "let r = unpack [k] xs = none in"
+        , "  unpack [c] ys = filter_stable (generate [k] (fn [i] => true)) xs in (k, c)"
+        ]
+
+    -- The state is one element on the first trip and grows: a scratch buffer
+    -- sized from it must not be allocated once for the whole loop.
+    it "an iterate whose state is a filter of growing length" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let grow d ="
+        , "  unpack [k] xs = d in"
+        , "  let twice = reify (map (fn x => x * 2 + 1) xs) in"
+        , "  filter_stable (generate [k, 3] (fn [i, j] => (index [i] twice + j) % 5 <> 0))"
+        , "                (generate [k, 3] (fn [i, j] => index [i] twice + j))"
+        , "let one = filter_stable (generate [4] (fn [i] => i = 2)) (generate [4] (fn [i] => i))"
+        , "let r = iterate 9 one grow"
+        ]
+
+    it "an iterate over an array and a filter of changing length" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let step st ="
+        , "  let seen = fst st in"
+        , "  unpack [k] fr = snd st in"
+        , "  let seen2 = scatter (+) seen fr (generate [k] (fn [j] => 1)) in"
+        , "  (seen2, filter_stable (generate [k, 2] (fn [j, c] => (index [j] fr + c) % 4 <> 3))"
+        , "                        (generate [k, 2] (fn [j, c] => (index [j] fr * 2 + c) % 50)))"
+        , "let start = (fill [50] 0, filter_stable (generate [50] (fn [i] => i = 1)) (generate [50] (fn [i] => i)))"
+        , "let seen = fst (iterate 7 start step)"
+        , "let last = snd (iterate 7 start step)"
+        ]
+
+    it "keeps a value bound around the guard" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let xs = generate [40] (fn [i] => (i * 13) % 17)"
+        , "let r = filter_stable (let m = index () (reduce (+) 0 xs) in generate [40, 5] (fn [i, j] => index [i] xs * j < m % 23))"
+        , "          (let h = index [3] xs in generate [40, 5] (fn [i, j] => i * h + j))"
+        ]
 
   describe "append" $ do
 
@@ -1503,25 +1549,36 @@ spec = do
       decs <- either (fail . ("parse: " ++)) pure $ readDecs $ BS.pack $ unlines
         [ "let step st ="
         , "  let xs = fst st in"
-        , "  let ks = compact_stable 0 (generate [300] (fn [i] => index [i] xs % 3 = 0)) xs in"
-        , "  let k = index [0] ks + 1 in"
+        , "  unpack [c] ks = filter_stable (generate [300] (fn [i] => index [i] xs % 3 = 0)) xs in"
+        , "  let k = c + index [0] ks + 1 in"
         , "  (map (fn x => x + k) xs, snd st + 1)"
         , "let main = fst (iterate_until 100 (generate [300] (fn [i] => i), 0) step"
         , "  (fn st => snd st = 6))" ]
       csrc <- compileToCOptIO False decs
-      csrc `shouldSatisfy` isInfixOf "hyd_array_free(cmp_out"
+      csrc `shouldSatisfy` isInfixOf "hyd_array_free(flt_out"
 
     it "an early-stopping loop with per-step temporaries computes the same result" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let step st ="
         , "  let xs = fst st in"
-        , "  let ks = compact_stable 0 (generate [300] (fn [i] => index [i] xs % 3 = 0)) xs in"
-        , "  let k = index [0] ks + 1 in"
+        , "  unpack [c] ks = filter_stable (generate [300] (fn [i] => index [i] xs % 3 = 0)) xs in"
+        , "  let k = c + index [0] ks + 1 in"
         , "  (map (fn x => x + k) xs, snd st + 1)"
         , "let main = fst (iterate_until 100 (generate [300] (fn [i] => i), 0) step"
         , "  (fn st => snd st = 6))" ]
 
   describe "iterate buffer ownership" $ do
+
+    -- A scratch buffer shaped like the state must not outlive a step that
+    -- changes the state's shape.
+    it "gives each step scratch space of the current state's shape" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let step a ="
+        , "  let b = reify (map (fn x => x * 2 + 1) a) in"
+        , "  let n = index () (reduce (+) 0 (map (fn x => if x % 3 = 0 then 1 else 2) b)) in"
+        , "  generate [n % 11 + 1] (fn [i] => n + i + index [0] b + proj 0 (shape_of b))"
+        , "let r = iterate 6 (generate [9] (fn [i] => i)) step"
+        ]
 
     -- The double-buffered iterate writes into the buffer its initial state
     -- came in from the second trip on, so a shared initial state is copied
