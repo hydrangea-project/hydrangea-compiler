@@ -68,12 +68,18 @@ anyExp p expr
         EScatter _ c d idx vals -> anyExp p c || anyExp p d || anyExp p idx || anyExp p vals
         EScatterGuarded _ c d idx vals guardArr ->
           anyExp p c || anyExp p d || anyExp p idx || anyExp p vals || anyExp p guardArr
+        EAppend _ x y -> anyExp p x || anyExp p y
         EScatterGenerate _ c d idx f -> anyExp p c || anyExp p d || anyExp p idx || anyExp p f
         EScatterChain _ c d phases ->
           anyExp p c || anyExp p d
             || any (\ph -> anyExp p (spIndex ph) || anyExp p (spValues ph)
                             || maybe False (anyExp p) (spGuard ph)) phases
         EScatterGen _ c d phases ->
+          anyExp p c || anyExp p d
+            || any (\ph -> anyExp p (sgpShape ph) || anyExp p (sgpIndexFn ph)
+                            || anyExp p (sgpValueFn ph)
+                            || maybe False (anyExp p) (sgpGuardFn ph)) phases
+        EScatterPar _ c d phases ->
           anyExp p c || anyExp p d
             || any (\ph -> anyExp p (sgpShape ph) || anyExp p (sgpIndexFn ph)
                             || anyExp p (sgpValueFn ph)
@@ -104,7 +110,7 @@ anySliceDim p = \case
   SliceAll _ -> False
   SliceRange _ s l -> anyExp p s || anyExp p l
 
-hasMap, hasZipWith, hasGenerate, hasFill, hasReduceGenerate, hasPermute, hasGather, hasScatter, hasScatterGenerate, hasScatterGen, hasReplicate, hasSlice, hasReshape, hasIndex :: Exp a -> Bool
+hasMap, hasZipWith, hasGenerate, hasFill, hasReduceGenerate, hasPermute, hasGather, hasScatter, hasScatterGenerate, hasScatterGen, hasScatterPar, hasReplicate, hasSlice, hasReshape, hasIndex :: Exp a -> Bool
 hasMap = anyExp (\case EMap {} -> True; _ -> False)
 
 hasIterate, hasNestedIterate :: Exp a -> Bool
@@ -127,6 +133,7 @@ hasPermute = anyExp (\case EPermute {} -> True; _ -> False)
 hasGather = anyExp (\case EGather {} -> True; _ -> False)
 hasScatter = anyExp (\case EScatter {} -> True; EScatterGuarded {} -> True; _ -> False)
 hasScatterGenerate = anyExp (\case EScatterGenerate {} -> True; _ -> False)
+hasScatterPar = anyExp (\case EScatterPar {} -> True; _ -> False)
 hasScatterGen = anyExp (\case EScatterGen {} -> True; _ -> False)
 hasReplicate = anyExp (\case EReplicate {} -> True; _ -> False)
 hasSlice = anyExp (\case ESlice {} -> True; _ -> False)
@@ -740,6 +747,42 @@ spec = do
         (\fused -> do
             hasScatterGen fused `shouldBe` True
             hasScatter fused `shouldBe` False)
+
+  describe "Fusion - scatters over appended generates" $ do
+    let fns = "let r0 [i] = i in let r1 [i] = 7 - i in let v0 [i] = i + 1 in let v1 [i] = i * 2 in"
+              <> " let g0 [i] = i < 3 in let g1 [i] = i > 1 in"
+        fires fused = hasScatterPar fused `shouldBe` True
+        doesNotFire fused = hasScatterPar fused `shouldBe` False
+    it "fuses a plain scatter" $
+      expectFusionSensible
+        (fns <> " scatter (+) (fill [8] 0) (append (generate [8] r0) (generate [6] r1))"
+             <> " (append (generate [8] v0) (generate [6] v1))")
+        fires
+    it "fuses a guarded scatter" $
+      expectFusionSensible
+        (fns <> " scatter_guarded (+) (fill [8] 0) (append (generate [8] r0) (generate [8] r1))"
+             <> " (append (generate [8] v0) (generate [8] v1)) (append (generate [8] g0) (generate [8] g1))")
+        fires
+    it "fuses maps over generates, and constant parts" $
+      expectFusionSensible
+        (fns <> " scatter (+) (fill [9] 0) (append (map (fn x => x + 1) (generate [8] r0)) (generate [8] r1))"
+             <> " (append (generate [8] (fn [i] => 1)) (map (fn x => x * 3) (generate [8] v1)))")
+        fires
+    it "keeps the result of a scatter it accumulates into" $
+      expectFusionSensible
+        (fns <> " scatter (+) (scatter (+) (fill [8] 5) (generate [8] r0) (generate [8] v0))"
+             <> " (append (generate [8] r0) (generate [8] r1)) (append (generate [8] v0) (generate [8] v1))")
+        fires
+    it "leaves streams that split at different places" $
+      expectFusionSensible
+        (fns <> " scatter (+) (fill [8] 0) (append (generate [8] r0) (generate [6] r1))"
+             <> " (append (generate [6] v0) (generate [8] v1))")
+        doesNotFire
+    it "leaves streams with different numbers of parts" $
+      expectFusionSensible
+        (fns <> " scatter (+) (fill [8] 0) (append (generate [8] r0) (generate [6] r1))"
+             <> " (append (generate [8] v0) (append (generate [3] v1) (generate [3] v0)))")
+        doesNotFire
 
   describe "Fusion - scatter_reindex (Rule 6: same-source index and values)" $ do
     it "scatter (map routing src) (map value src) fuses to EScatterGenerate" $ do

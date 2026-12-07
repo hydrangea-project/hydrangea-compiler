@@ -1417,6 +1417,47 @@ spec = do
       csrc <- compileToCOptParallelIO True decs
       length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)) `shouldBe` 1
 
+  describe "scatter over appends" $ do
+    let route k = "(fn [s] => (s * 50) / 3000 + (" ++ k ++ "))"
+        inRange k = "(fn [s] => let r = (s * 50) / 3000 + (" ++ k ++ ") in if r >= 0 then r < 50 else false)"
+        gen f = "(generate [3000] " ++ f ++ ")"
+        parts fs = "(append " ++ gen (fs !! 0) ++ " (append " ++ gen (fs !! 1) ++ " " ++ gen (fs !! 2) ++ "))"
+        splat comb zero weights =
+          "scatter_guarded " ++ comb ++ " (fill [50] " ++ zero ++ ") " ++ parts (map route ["-1", "0", "1"])
+            ++ " " ++ parts weights ++ " " ++ parts (map inRange ["-1", "0", "1"])
+        ints = ["(fn [s] => 1)", "(fn [s] => 2 * s)", "(fn [s] => 1)"]
+        floats = ["(fn [s] => 0.25)", "(fn [s] => 0.5 *. float_of s)", "(fn [s] => 0.25)"]
+        mx = "(let mx a b = if a < b then b else a in mx)"
+
+    it "adds every part's contributions" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let a = " ++ splat "(+)" "0" ints
+        , "let b = " ++ splat "(+.)" "0.0" floats
+        ]
+
+    it "applies other combines, and parts of different lengths" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let a = " ++ splat mx "0" ints
+        , "let b = scatter (+) (fill [10] 1) (append (generate [400] (fn [i] => i % 10)) (generate [7] (fn [i] => i)))"
+        , "                                  (append (generate [400] (fn [i] => i)) (generate [7] (fn [i] => 1000)))"
+        ]
+
+    it "matches the scatter over one flat generate" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let a = " ++ splat "(+)" "0" ["(fn [s] => 1)", "(fn [s] => 2)", "(fn [s] => 1)"]
+        , "let route [t] = ((t / 3) * 50) / 3000 + t % 3 - 1"
+        , "let b = scatter_guarded (+) (fill [50] 0) (generate [9000] route)"
+        , "  (generate [9000] (fn [t] => if t % 3 = 1 then 2 else 1))"
+        , "  (generate [9000] (fn [t] => if route [t] >= 0 then route [t] < 50 else false))"
+        , "let same = reduce (+) 0 (zipwith (fn x y => if x = y then 1 else 0) a b)"
+        ]
+
+    it "runs additive parts in one loop and allocates only the result" $ do
+      decs <- either (fail . ("parse: " ++)) pure $ readDecs $ BS.pack $ "let main = " ++ splat "(+)" "0" ints
+      csrc <- compileToCOptParallelIO True decs
+      length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)) `shouldBe` 1
+      length (filter ("< 3000LL" `isInfixOf`) (lines csrc)) `shouldBe` 1
+
   describe "iterate_until" $ do
 
     it "stops as soon as the predicate holds, or after n steps" $ withCC $

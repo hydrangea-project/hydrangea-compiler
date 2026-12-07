@@ -626,6 +626,9 @@ evalExp expr env = case expr of
         ai = firstParam idxArrExpr
     in evalExp (EScatter a combExpr defaultsExpr idxArrExpr
                   (EGenerate ai (EShapeOf ai idxArrExpr) valFnExpr)) env
+  -- Phase order is one of the orders the phases may contribute in.
+  EScatterPar ann combExpr defaultsExpr phases ->
+    evalExp (EScatterGen ann combExpr defaultsExpr phases) env
   EScatterGen ann combExpr defaultsExpr phases ->
     -- Desugar each generator-phase into an EGenerate-array scatter phase and
     -- run via the EScatterChain interpreter.

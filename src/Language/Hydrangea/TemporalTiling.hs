@@ -143,6 +143,17 @@ rewriteExp env expr = do
                                  <*> mapM (rewriteExp env) (sgpGuardFn p))
           phases
       pure (EScatterGen a c' d' phases')
+    EScatterPar a c d phases -> do
+      c' <- rewriteExp env c
+      d' <- rewriteExp env d
+      phases' <-
+        mapM
+          (\p -> ScatterGenPhase <$> rewriteExp env (sgpShape p)
+                                 <*> rewriteExp env (sgpIndexFn p)
+                                 <*> rewriteExp env (sgpValueFn p)
+                                 <*> mapM (rewriteExp env) (sgpGuardFn p))
+          phases
+      pure (EScatterPar a c' d' phases')
     EGather a idx arr -> EGather a <$> rewriteExp env idx <*> rewriteExp env arr
     EIndex a idx arr -> EIndex a <$> rewriteExp env idx <*> rewriteExp env arr
     ECheckIndex a idx def arr ->
@@ -287,6 +298,14 @@ collectAccessorCalls accVar = go
         rest <- concat <$> mapM go [c, d]
         pure (rest ++ phaseCalls)
       EScatterGen _ c d phases -> do
+        phaseCalls <-
+          concat
+            <$> mapM
+                  (\p -> concat <$> mapM go ([sgpShape p, sgpIndexFn p, sgpValueFn p] ++ maybeToList (sgpGuardFn p)))
+                  phases
+        rest <- concat <$> mapM go [c, d]
+        pure (rest ++ phaseCalls)
+      EScatterPar _ c d phases -> do
         phaseCalls <-
           concat
             <$> mapM

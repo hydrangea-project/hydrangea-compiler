@@ -23,7 +23,6 @@ module Language.Hydrangea.CodegenC
     cTypeName,
     splitFinalReturn,
     inferArrayElemTypesFromStmts,
-    detectAtomicScatterAddLoop,
     procReturnKinds,
     isFloatArithBinOp,
     isMathFloatOp,
@@ -1130,10 +1129,45 @@ genLoop env declared spec body =
                          $$ text "}"
                      )
                 $$ text "}"
-      -- A scatter whose final store is one OpenMP atomic: an update
-      -- (@+=@) for an atomic add, or a write for a plain overwrite.
-      atomicStoreBodyDoc detect pragma op elemTy declared' =
-        case detect loopBody of
+      -- Emit a body of additive updates (see 'CFG.splitAddUpdates'), each
+      -- after its own prefix and under its own guard, with @update arr idx val@
+      -- in place of each read-modify-write.  A later update's prefix may use
+      -- what an earlier outer prefix defined, so liveness accumulates
+      -- backwards and declarations forwards.
+      genAddUpdates declared0 update us =
+        let updLive u =
+              usedVarsAtom (CFG.auArray u)
+                `S.union` usedVarsAtom (CFG.auIndex u)
+                `S.union` usedVarsAtom (CFG.auValue u)
+            afterOuter u =
+              maybe S.empty usedVarsAtom (CFG.auGuard u)
+                `S.union` usedVarsStmts (CFG.auBranchPrefix u)
+                `S.union` updLive u
+            laterUses = drop 1 (scanr (\u acc -> usedVarsStmts (CFG.auOuterPrefix u) `S.union` afterOuter u `S.union` acc) S.empty us)
+            step (declaredIn, docs) (u, later) =
+              let outerDeclared = S.union declaredIn (definedVarsStmts (CFG.auOuterPrefix u))
+                  branchBody =
+                    genStmts env outerDeclared (updLive u) (CFG.auBranchPrefix u)
+                      $$ update (CFG.auArray u) (CFG.auIndex u) (CFG.auValue u)
+                  guarded = case CFG.auGuard u of
+                    Nothing   -> branchBody
+                    Just cond -> text "if (" <> genAtom cond <> text ") {" $$ nest 4 branchBody $$ text "}"
+              in ( outerDeclared
+                 , docs $$ genStmts env declaredIn (afterOuter u `S.union` later) (CFG.auOuterPrefix u) $$ guarded )
+        in snd (foldl' step (declared0, empty) (zip us laterUses))
+      atomicScatterBodyDoc elemTy declared' =
+        case CFG.splitAddUpdates loopBody of
+          Just us ->
+            genAddUpdates declared'
+              (\arr idx val ->
+                 text "#pragma omp atomic update"
+                   $$ genArrayAccess elemTy arr idx <+> text "+=" <+> genAtom val <> text ";")
+              us
+          Nothing ->
+            bodyDoc declared'
+      -- A plain overwrite scatter, whose store is one OpenMP atomic write.
+      atomicScatterWriteBodyDoc elemTy declared' =
+        case detectAtomicScatterWriteLoop loopBody of
           Just (outerPrefix, branchPrefix, mGuard, arr, idx, val) ->
             let arrIdxVal =
                   usedVarsAtom arr
@@ -1144,33 +1178,29 @@ genLoop env declared spec body =
                     `S.union` usedVarsStmts branchPrefix
                     `S.union` arrIdxVal
                 branchLiveAfter = arrIdxVal
-                atomicUpdate =
-                  text pragma
+                atomicWrite =
+                  text "#pragma omp atomic write"
                     $$ genArrayAccess elemTy arr idx
-                    <+> text op
+                    <+> text "="
                     <+> genAtom val
                     <> text ";"
-                guardedUpdate =
+                guardedWrite =
                   case mGuard of
-                    Nothing -> atomicUpdate
+                    Nothing -> atomicWrite
                     Just cond ->
                       let outerDeclared =
                             S.union declared' (definedVarsStmts outerPrefix)
                           branchBody =
                             genStmts env outerDeclared branchLiveAfter branchPrefix
-                              $$ atomicUpdate
+                              $$ atomicWrite
                       in text "if ("
                           <> genAtom cond
                           <> text ") {"
                           $$ nest 4 branchBody
                           $$ text "}"
-             in genStmts env declared' outerLiveAfter outerPrefix $$ guardedUpdate
+             in genStmts env declared' outerLiveAfter outerPrefix $$ guardedWrite
           Nothing ->
             bodyDoc declared'
-      atomicScatterBodyDoc =
-        atomicStoreBodyDoc detectAtomicScatterAddLoop "#pragma omp atomic update" "+="
-      atomicScatterWriteBodyDoc =
-        atomicStoreBodyDoc detectAtomicScatterWriteLoop "#pragma omp atomic write" "="
       -- A read-modify-write scatter with any pure combine: one CAS loop per
       -- contribution.  The combine runs on a private copy of the cell, and
       -- the CAS publishes its result only if the cell still holds the value
@@ -1236,20 +1266,12 @@ genLoop env declared spec body =
         | Just elemTy <- rmwScatterElemType p = rmwScatterBodyDoc elemTy declaredWithHoisted
         | otherwise = bodyDoc declaredWithHoisted
       privatizedScatterLoopDoc elemTy declared' iter bound =
-        case detectAtomicScatterAddLoop loopBody of
-          Just (outerPrefix, branchPrefix, mGuard, arr, idx, val) ->
-            let arrStem = case arr of
+        case CFG.splitAddUpdates loopBody of
+          Just us@(u0 : _) | all ((== CFG.auArray u0) . CFG.auArray) us ->
+            let arr = CFG.auArray u0
+                arrStem = case arr of
                   AVar arrV -> sanitize arrV
                   _ -> "scatter"
-                arrIdxVal =
-                  usedVarsAtom arr
-                    `S.union` usedVarsAtom idx
-                    `S.union` usedVarsAtom val
-                outerLiveAfter =
-                  maybe S.empty usedVarsAtom mGuard
-                    `S.union` usedVarsStmts branchPrefix
-                    `S.union` arrIdxVal
-                branchLiveAfter = arrIdxVal
                 sizeVar    = text ("__hyd_priv_size_"   ++ arrStem)
                 nthrVar    = text ("__hyd_priv_nthr_"   ++ arrStem)
                 gridsVar   = text ("__hyd_priv_grids_"  ++ arrStem)
@@ -1265,7 +1287,7 @@ genLoop env declared spec body =
                 strategyTag = case elemTy of
                   CTDouble -> text "scatter-privatized-float-add"
                   _        -> text "scatter-privatized-int-add"
-                privUpdate =
+                privUpdate _ idx val =
                   privVar <> text "[" <> genAtom idx <> text "]" <+> text "+=" <+> genAtom val <> text ";"
                 -- Partial sums start at the exact identity of the addition:
                 -- 0 for integers, -0.0 for floats (see 'Redop' in CFGCore).
@@ -1275,19 +1297,6 @@ genLoop env declared spec body =
                     text "for (int64_t __hyd_priv_s = 0; __hyd_priv_s <" <+> sizeVar
                       <> text "; __hyd_priv_s++)" <+> privVar <> text "[__hyd_priv_s] = -0.0;"
                   _ -> empty
-                outerDeclared =
-                  S.union declared' (definedVarsStmts outerPrefix)
-                branchPrefixDoc =
-                  genStmts env outerDeclared branchLiveAfter branchPrefix
-                guardedPrivUpdate =
-                  case mGuard of
-                    Nothing -> branchPrefixDoc $$ privUpdate
-                    Just cond ->
-                      text "if ("
-                        <> genAtom cond
-                        <> text ") {"
-                        $$ nest 4 (branchPrefixDoc $$ privUpdate)
-                        $$ text "}"
                 -- Per-thread scratch preallocated outside the parallel
                 -- region as an nthreads x dest grid.  Each thread writes
                 -- into its own slice without synchronisation; the merge
@@ -1352,9 +1361,7 @@ genLoop env declared spec body =
                                    (text "#pragma omp for" <> raggedSched)
                                    ci
                                    bound
-                                   ( genStmts env declared' outerLiveAfter outerPrefix
-                                       $$ guardedPrivUpdate
-                                   )
+                                   (genAddUpdates declared' privUpdate us)
                               $$ text "#pragma omp for"
                               $$ text "for (int64_t"
                               <+> mergeIx
@@ -1406,7 +1413,7 @@ genLoop env declared spec body =
                         <> text ");"
                     )
                   $$ text "}"
-          Nothing ->
+          _ ->
             text "/* parallel"
               <+> roleComment
               <+> text "*/"
@@ -1668,51 +1675,6 @@ genNestedLoops iters bounds origins body =
         <> text "++) {"
         $$ nest 4 inner
         $$ text "}"
-
--- | Destructure a guarded or unguarded atomic-add scatter loop body.
---
--- Returns @(outerPrefix, branchPrefix, mGuard, arr, idx, val)@ where
--- @outerPrefix@ runs unconditionally and @branchPrefix@ only runs when
--- the guard holds (or is empty when there is no guard).  Splitting the
--- prefixes lets the codegen keep work that has been sunk past the
--- guard (see 'CFGOpt.sinkUnusedIntoGuard') inside the guarded branch
--- instead of merging it back into the unconditional prefix.
-detectAtomicScatterAddLoop
-  :: [CFG.Stmt]
-  -> Maybe ([CFG.Stmt], [CFG.Stmt], Maybe Atom, Atom, Atom, Atom)
-detectAtomicScatterAddLoop body =
-  case reverse body of
-    (CFG.SIf cond thn [] : revPrefix) -> do
-      (branchPrefix, arrWrite, idxWrite, val) <- detectAtomicScatterAddCore thn
-      pure (reverse revPrefix, branchPrefix, Just cond, arrWrite, idxWrite, val)
-    _ -> do
-      (prefix, arrWrite, idxWrite, val) <- detectAtomicScatterAddCore body
-      pure (prefix, [], Nothing, arrWrite, idxWrite, val)
-  where
-    detectAtomicScatterAddCore stmts =
-      case reverse stmts of
-        ( CFG.SArrayWrite arrWrite idxWrite (AVar newVar)
-            : CFG.SAssign newVar' (RBinOp op a b)
-            : CFG.SAssign oldVar (RArrayLoad arrRead idxRead)
-            : revPrefix
-          )
-            | newVar == newVar',
-              isAtomicAddOp op,
-              arrWrite == arrRead,
-              idxWrite == idxRead,
-              Just val <- nonOldOperand oldVar a b ->
-                Just (reverse revPrefix, arrWrite, idxWrite, val)
-        _ -> Nothing
-
-    nonOldOperand oldVar a b = case (a, b) of
-      (AVar oldV, other) | oldV == oldVar -> Just other
-      (other, AVar oldV) | oldV == oldVar -> Just other
-      _ -> Nothing
-
-    isAtomicAddOp op = case op of
-      CAdd -> True
-      CAddF -> True
-      _ -> False
 
 atomicScatterElemType :: CFG.ParallelSpec -> Maybe CType
 atomicScatterElemType p = case CFG.psStrategy p of

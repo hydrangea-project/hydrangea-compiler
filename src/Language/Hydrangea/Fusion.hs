@@ -155,6 +155,11 @@ freeVarsExp expr =
         `S.union` S.unions (map (\p -> freeVarsExp (sgpShape p) `S.union` freeVarsExp (sgpIndexFn p)
                                          `S.union` freeVarsExp (sgpValueFn p)
                                          `S.union` maybe S.empty freeVarsExp (sgpGuardFn p)) phases)
+    EScatterPar _ c d phases ->
+      freeVarsExp c `S.union` freeVarsExp d
+        `S.union` S.unions (map (\p -> freeVarsExp (sgpShape p) `S.union` freeVarsExp (sgpIndexFn p)
+                                         `S.union` freeVarsExp (sgpValueFn p)
+                                         `S.union` maybe S.empty freeVarsExp (sgpGuardFn p)) phases)
     EAppend _ a b -> freeVarsExp a `S.union` freeVarsExp b
     EGather _ idx a -> freeVarsExp idx `S.union` freeVarsExp a
     EIndex _ i a -> freeVarsExp i `S.union` freeVarsExp a
@@ -254,6 +259,11 @@ boundVarsExp expr =
         `S.union` S.unions (map (\p -> boundVarsExp (spIndex p) `S.union` boundVarsExp (spValues p)
                                         `S.union` maybe S.empty boundVarsExp (spGuard p)) phases)
     EScatterGen _ c d phases ->
+      boundVarsExp c `S.union` boundVarsExp d
+        `S.union` S.unions (map (\p -> boundVarsExp (sgpShape p) `S.union` boundVarsExp (sgpIndexFn p)
+                                         `S.union` boundVarsExp (sgpValueFn p)
+                                         `S.union` maybe S.empty boundVarsExp (sgpGuardFn p)) phases)
+    EScatterPar _ c d phases ->
       boundVarsExp c `S.union` boundVarsExp d
         `S.union` S.unions (map (\p -> boundVarsExp (sgpShape p) `S.union` boundVarsExp (sgpIndexFn p)
                                          `S.union` boundVarsExp (sgpValueFn p)
@@ -361,6 +371,11 @@ countVarExp v expr =
         + sum (map (\p -> countVarExp v (spIndex p) + countVarExp v (spValues p)
                           + maybe 0 (countVarExp v) (spGuard p)) phases)
     EScatterGen _ c d phases ->
+      countVarExp v c + countVarExp v d
+        + sum (map (\p -> countVarExp v (sgpShape p) + countVarExp v (sgpIndexFn p)
+                           + countVarExp v (sgpValueFn p)
+                           + maybe 0 (countVarExp v) (sgpGuardFn p)) phases)
+    EScatterPar _ c d phases ->
       countVarExp v c + countVarExp v d
         + sum (map (\p -> countVarExp v (sgpShape p) + countVarExp v (sgpIndexFn p)
                            + countVarExp v (sgpValueFn p)
@@ -480,6 +495,12 @@ substExp v replacement expr =
                                  (fmap (substExp v replacement) (spGuard p))) phases)
     EScatterGen a c d phases ->
       EScatterGen a (substExp v replacement c) (substExp v replacement d)
+        (map (\p -> ScatterGenPhase (substExp v replacement (sgpShape p))
+                                    (substExp v replacement (sgpIndexFn p))
+                                    (substExp v replacement (sgpValueFn p))
+                                    (fmap (substExp v replacement) (sgpGuardFn p))) phases)
+    EScatterPar a c d phases ->
+      EScatterPar a (substExp v replacement c) (substExp v replacement d)
         (map (\p -> ScatterGenPhase (substExp v replacement (sgpShape p))
                                     (substExp v replacement (sgpIndexFn p))
                                     (substExp v replacement (sgpValueFn p))
@@ -610,6 +631,8 @@ isArrayExp expr =
     EScatterGenerate {} -> True
     EScatterChain {} -> True
     EScatterGen {} -> True
+    EScatterPar {} -> True
+    EAppend {} -> True
     EGather {} -> True
     EFill {} -> True
     EShapeOf {} -> False
@@ -1186,6 +1209,14 @@ normExp expr =
                                               <*> normExp (sgpValueFn p)
                                               <*> mapM normExp (sgpGuardFn p)) phases
       pure (EScatterGen a c' d' phases')
+    EScatterPar a c d phases -> do
+      c' <- normExp c
+      d' <- normExp d
+      phases' <- mapM (\p -> ScatterGenPhase <$> normExp (sgpShape p)
+                                              <*> normExp (sgpIndexFn p)
+                                              <*> normExp (sgpValueFn p)
+                                              <*> mapM normExp (sgpGuardFn p)) phases
+      pure (EScatterPar a c' d' phases')
     EAppend a x y -> EAppend a <$> normExp x <*> normExp y
     EGather a idx arr -> EGather a <$> normExp idx <*> normExp arr
     EIndex a idx arr -> EIndex a <$> normExp idx <*> normExp arr
@@ -1455,6 +1486,8 @@ childExprs expr = case expr of
     c : d : concatMap (\p -> spIndex p : spValues p : maybe [] pure (spGuard p)) phases
   EScatterGen _ c d phases ->
     c : d : concatMap (\p -> sgpShape p : sgpIndexFn p : sgpValueFn p : maybe [] pure (sgpGuardFn p)) phases
+  EScatterPar _ c d phases ->
+    c : d : concatMap (\p -> sgpShape p : sgpIndexFn p : sgpValueFn p : maybe [] pure (sgpGuardFn p)) phases
   EAppend _ a b -> [a, b]
   EGather _ idx a -> [idx, a]
   EIndex _ i a -> [i, a]
@@ -1633,14 +1666,15 @@ fuseOnce expr =
       -- rules don't convert the inner scatter to scatter_generate first.  The
       -- EScatterGen branch unlifts the inner gen-phases to materialised-array
       -- chain phases so 'liftChainToGen' can re-lift the whole result.
+      -- Appended streams become unordered phases instead ('fuseScatterAppend').
       case d of
-        EScatterGen _ c' d0 genPhases | combinesMatch c c' -> do
+        EScatterGen _ c' d0 genPhases | combinesMatch c c', not (isAppend idx) -> do
           let outerPhase = ScatterPhase idx vals Nothing
               innerPhases = map genPhaseToPhase genPhases
           fuseOnce (EScatterChain a c d0 (innerPhases ++ [outerPhase]))
         _ ->
           case asScatter a d of
-            Just innerSk | combinesMatch c (skCombine innerSk) -> do
+            Just innerSk | combinesMatch c (skCombine innerSk), not (isAppend idx) -> do
               let outerPhase = ScatterPhase idx vals Nothing
                   (deepDflt, innerPhases) = collectChainPhases a innerSk
               fuseOnce (EScatterChain a c deepDflt (innerPhases ++ [outerPhase]))
@@ -1652,14 +1686,15 @@ fuseOnce expr =
               fuseScatter a c' d' idx' vals'
     EScatterGuarded a c d idx vals guardArr -> do
       -- Scatter chain rule: same early-exit for guarded scatter, with EScatterGen support.
+      -- Appended streams become unordered phases instead ('fuseScatterAppend').
       case d of
-        EScatterGen _ c' d0 genPhases | combinesMatch c c' -> do
+        EScatterGen _ c' d0 genPhases | combinesMatch c c', not (isAppend idx) -> do
           let outerPhase = ScatterPhase idx vals (Just guardArr)
               innerPhases = map genPhaseToPhase genPhases
           fuseOnce (EScatterChain a c d0 (innerPhases ++ [outerPhase]))
         _ ->
           case asScatter a d of
-            Just innerSk | combinesMatch c (skCombine innerSk) -> do
+            Just innerSk | combinesMatch c (skCombine innerSk), not (isAppend idx) -> do
               let outerPhase = ScatterPhase idx vals (Just guardArr)
                   (deepDflt, innerPhases) = collectChainPhases a innerSk
               fuseOnce (EScatterChain a c deepDflt (innerPhases ++ [outerPhase]))
@@ -1706,7 +1741,15 @@ fuseOnce expr =
                                               <*> fuseOnce (sgpValueFn p)
                                               <*> mapM fuseOnce (sgpGuardFn p)) phases
       pure (EScatterGen a c' d' phases')
-    EAppend a x y -> EAppend a <$> fuseOnce x <*> fuseOnce y
+    EScatterPar a c d phases -> do
+      c' <- fuseOnce c
+      d' <- fuseOnce d
+      phases' <- mapM (\p -> ScatterGenPhase <$> fuseOnce (sgpShape p)
+                                              <*> fuseOnce (sgpIndexFn p)
+                                              <*> fuseOnce (sgpValueFn p)
+                                              <*> mapM fuseOnce (sgpGuardFn p)) phases
+      pure (EScatterPar a c' d' phases')
+    EAppend a x y -> fuseAppend a <$> fuseOnce x <*> fuseOnce y
     EGather a idx arr -> do
       idx' <- fuseOnce idx
       arr' <- fuseOnce arr
@@ -2009,6 +2052,7 @@ fuseScatter a c d idx vals =
 --
 -- Rules are applied in priority order:
 --
+-- * Turn appended streams into unordered phases ('fuseScatterAppend').
 -- * Hoist @ELetIn@ from the values position to expose inner producers.
 -- * Hoist @ELetIn@ from the index position for the same reason.
 -- * Absorb an @EMap g@ on values into the combine function
@@ -2025,8 +2069,18 @@ fuseScatter a c d idx vals =
 --
 --   (Rocq: @scatter_fold_reindex@, @scatter_reindex@, PushUpdate.v / Scatter.v)
 fuseScatterKernel :: (Eq a) => a -> ScatterKernel a -> FusionM (Exp a)
-fuseScatterKernel a sk =
+fuseScatterKernel a sk = do
+  fused <- fuseScatterAppend a sk
+  maybe (fuseScatterKernelRules a sk) pure fused
+
+fuseScatterKernelRules :: (Eq a) => a -> ScatterKernel a -> FusionM (Exp a)
+fuseScatterKernelRules a sk =
   case skValues sk of
+    -- Hoist ELetIn from the guard position when it hides an append.
+    _ | Just (ELetIn _ dec body) <- skGuard sk
+      , endsInAppend body
+      , S.null (decBoundVars dec `S.intersection` freeVarsExp (emitScatter a sk { skGuard = Nothing })) ->
+          pure (ELetIn a dec (emitScatter a sk { skGuard = Just body }))
     -- Rule 1: hoist ELetIn from values position.
     ELetIn _ dec body | isArrayExp body ->
       let bound = decBoundVars dec
@@ -2057,14 +2111,15 @@ fuseScatterKernel a sk =
           -- to d0, eliminating the intermediate array entirely.
           -- (Rocq: FuseScatterChain)
           case skDefault sk of
-            EScatterGen _ c' d0 genPhases | combinesMatch (skCombine sk) c' ->
+            EScatterGen _ c' d0 genPhases | combinesMatch (skCombine sk) c', not (isAppend (skIndex sk)) ->
               -- Inner default is already a fused EScatterGen: unlift its phases,
               -- append the outer one, and let liftChainToGen re-lift.
               let outerPhase = ScatterPhase (skIndex sk) (skValues sk) (skGuard sk)
                   innerPhases = map genPhaseToPhase genPhases
               in pure (liftChainToGen a (skCombine sk) d0 (innerPhases ++ [outerPhase]))
             inner | Just innerSk <- asScatter a inner
-                  , combinesMatch (skCombine sk) (skCombine innerSk) ->
+                  , combinesMatch (skCombine sk) (skCombine innerSk)
+                  , not (isAppend (skIndex sk)) ->
               -- Collect all nested phases bottom-up.
               let outerPhase = ScatterPhase (skIndex sk) (skValues sk) (skGuard sk)
                   (deepDflt, innerPhases) = collectChainPhases a innerSk
@@ -2245,6 +2300,66 @@ fuseReduce a f z arr =
         -- with a shared accumulator, so the appended array is never built.
         EAppend {} -> pure (EReduce a f z arr)
         _ -> pure (EReduce a f z arr)
+
+-- | Hoist let-bindings out of append's operands, so that its consumer sees the
+-- parts:  append (let x = e in xs) ys => let x = e in append xs ys
+fuseAppend :: a -> Exp a -> Exp a -> Exp a
+fuseAppend a x y = case (x, y) of
+  (ELetIn _ dec body, _) | hoistable dec body y -> ELetIn a dec (fuseAppend a body y)
+  (_, ELetIn _ dec body) | hoistable dec body x -> ELetIn a dec (fuseAppend a x body)
+  _ -> EAppend a x y
+  where
+    hoistable dec body other =
+      isArrayExp body && S.null (decBoundVars dec `S.intersection` freeVarsExp other)
+
+-- | The parts of a nested append, in order.
+appendParts :: Exp a -> [Exp a]
+appendParts (EAppend _ x y) = appendParts x ++ appendParts y
+appendParts e = [e]
+
+isAppend :: Exp a -> Bool
+isAppend EAppend {} = True
+isAppend _ = False
+
+-- | An append, possibly under let-bindings.
+endsInAppend :: Exp a -> Bool
+endsInAppend (ELetIn _ _ body) = endsInAppend body
+endsInAppend e = isAppend e
+
+-- | Fuse a scatter whose streams are appends of generates into one phase per
+-- part, so that none of the streams is built:
+--
+-- > scatter c d (append (generate s1 i1) (generate s2 i2))
+-- >             (append (generate s1 v1) (generate s2 v2))
+-- > => scatter_par c d [(s1, i1, v1), (s2, i2, v2)]
+--
+-- The streams must split at the same places: equally many parts, with the
+-- same shape (modulo annotations) in corresponding parts.
+fuseScatterAppend :: (Eq a) => a -> ScatterKernel a -> FusionM (Maybe (Exp a))
+fuseScatterAppend a sk
+  | not (isAppend (skIndex sk) && isAppend (skValues sk) && maybe True isAppend (skGuard sk)) = pure Nothing
+  | any ((/= length idxs) . length) (vals : maybe [] pure guards) = pure Nothing
+  | otherwise = do
+      idxs' <- mapM asGenerate idxs
+      vals' <- mapM asGenerate vals
+      guards' <- maybe (pure (map (const Nothing) idxs)) (mapM (fmap Just . asGenerate)) guards
+      pure (EScatterPar a (skCombine sk) (skDefault sk)
+              <$> traverse phaseToGenPhase (zipWith3 ScatterPhase idxs' vals' guards'))
+  where
+    idxs = appendParts (skIndex sk)
+    vals = appendParts (skValues sk)
+    guards = appendParts <$> skGuard sk
+    -- A part that repeats a literal (@generate s (fn i => 1)@ after fusion).
+    asGenerate part = case part of
+      EFill _ shape val | isLiteral val -> do
+        (dec, fn) <- emitKernel1 a (KConst val)
+        pure (EGenerate a shape (ELetIn a dec fn))
+      _ -> pure part
+    isLiteral e = case e of
+      EInt {} -> True
+      EFloat {} -> True
+      EBool {} -> True
+      _ -> False
 
 fuseGather :: (Eq a) => a -> Exp a -> Exp a -> FusionM (Exp a)
 fuseGather a idx arr =

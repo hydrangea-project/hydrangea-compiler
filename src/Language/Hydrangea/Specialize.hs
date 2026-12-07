@@ -225,6 +225,14 @@ rewriteExp path = go
                                                <*> go (sgpValueFn p)
                                                <*> mapM go (sgpGuardFn p)) phases
         pure (EScatterGen a c' d' phases')
+      EScatterPar a c d phases -> do
+        c' <- go c
+        d' <- go d
+        phases' <- mapM (\p -> ScatterGenPhase <$> go (sgpShape p)
+                                               <*> go (sgpIndexFn p)
+                                               <*> go (sgpValueFn p)
+                                               <*> mapM go (sgpGuardFn p)) phases
+        pure (EScatterPar a c' d' phases')
       EGather a idx arr -> EGather a <$> go idx <*> go arr
       EIndex a idx arr -> EIndex a <$> go idx <*> go arr
       ECheckIndex a idx def arr -> ECheckIndex a <$> go idx <*> go def <*> go arr

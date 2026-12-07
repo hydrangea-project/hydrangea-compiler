@@ -13,6 +13,7 @@ import Prelude hiding ((<>))
 import Data.ByteString.Lazy.Char8 (unpack)
 import qualified Data.ByteString.Lazy.Char8 as BS
 import Data.Functor.Fixedpoint
+import Data.Maybe (fromMaybe)
 
 instance Pretty (Name a) where
   pPrint (Name _ bs) = text $ unpack bs
@@ -250,6 +251,16 @@ pprExp ctx expr = case expr of
   EScatter _ comb defaults idxArr vals -> sp "scatter" (map atom [comb, defaults, idxArr, vals])
   EScatterGuarded _ comb defaults idxArr vals guardArr ->
     sp "scatter_guarded" (map atom [comb, defaults, idxArr, vals, guardArr])
+  -- Fusion makes this from a scatter over appended generates; print it as one.
+  EScatterPar a comb defaults phases@(p0 : _) ->
+    case sgpGuardFn p0 of
+      Nothing -> pprExp ctx (EScatter a comb defaults (stream sgpIndexFn) (stream sgpValueFn))
+      Just g0 ->
+        pprExp ctx (EScatterGuarded a comb defaults (stream sgpIndexFn) (stream sgpValueFn)
+                      (stream (fromMaybe g0 . sgpGuardFn)))
+    where
+      stream fn = foldr1 (EAppend a) [EGenerate a (sgpShape p) (fn p) | p <- phases]
+  EScatterPar _ _ defaults [] -> pprExp ctx defaults
   -- The remaining scatter forms are produced by fusion and have no surface
   -- syntax; they print in the same style for reading, not for re-parsing.
   EScatterGenerate _ comb defaults idxArr valFn ->

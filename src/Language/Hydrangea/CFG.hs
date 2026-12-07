@@ -42,6 +42,9 @@ module Language.Hydrangea.CFG
   , rewriteStmtsWithM
   , RMWScatter(..)
   , decomposeRMWScatter
+  , AddUpdate(..)
+  , splitAddUpdates
+  , countArrayWrites
   ) where
 
 import Data.ByteString.Lazy.Char8 (ByteString)
@@ -50,7 +53,7 @@ import Data.List (sortBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Ord (comparing)
-import Language.Hydrangea.CFGCore (Atom(..), CType, CVar, RHS(..), Redop)
+import Language.Hydrangea.CFGCore (Atom(..), BinOp(..), CType, CVar, RHS(..), Redop)
 
 -- | Structural index expression language for loop bounds and dependence analysis.
 -- Use 'simplifyIndexExpr' to obtain a canonical form suitable for comparison.
@@ -401,6 +404,82 @@ mkProc name params body = Proc
   , procVectorAccessFacts = Map.empty
   , procStencilFacts = Map.empty
   }
+
+-- | One additive update in a scatter loop body:
+--
+-- > outerPrefix
+-- > if (guard) {            -- optional
+-- >   branchPrefix
+-- >   old = arr[idx]
+-- >   new = old + val       -- or val + old; int or float add
+-- >   arr[idx] = new
+-- > }
+data AddUpdate = AddUpdate
+  { auOuterPrefix  :: [Stmt]
+  , auGuard        :: Maybe Atom
+  , auBranchPrefix :: [Stmt]
+  , auArray        :: Atom
+  , auIndex        :: Atom
+  , auValue        :: Atom
+  , auOp           :: BinOp
+  }
+  deriving (Eq, Show)
+
+-- | Split a loop body into the additive updates it performs, in order.  A
+-- loop that runs several scatter phases has one update per phase for each
+-- index, so a body is a sequence of updates, each preceded by the statements that
+-- compute its route, value and guard.  The body must end with an update, and
+-- no statement outside the update cores may write an array (including inside
+-- a branch or a nested loop): a write the strategies do not see would race.
+-- Returns 'Nothing' for any other shape and for a body with no update.
+splitAddUpdates :: [Stmt] -> Maybe [AddUpdate]
+splitAddUpdates body = case go [] body of
+  Just us@(_ : _) -> Just us
+  _               -> Nothing
+  where
+    go acc [] = if null acc then Just [] else Nothing
+    go acc (st : rest) = case st of
+      SIf cond thn []
+        | Just (bp, arr, idx, val, op) <- core thn ->
+            (AddUpdate (reverse acc) (Just cond) bp arr idx val op :) <$> go [] rest
+      SArrayWrite arr idx (AVar nv)
+        | Just (pre, val, op) <- unguarded arr idx nv acc ->
+            (AddUpdate pre Nothing [] arr idx val op :) <$> go [] rest
+      _ | countArrayWrites [st] > 0 -> Nothing
+        | otherwise                 -> go (st : acc) rest
+
+    -- The reversed prefix ends in @new = old op val; old = arr[idx]@.
+    unguarded arr idx nv revAcc = case revAcc of
+      SAssign nv' (RBinOp op a b) : SAssign ov (RArrayLoad arr' idx') : revPre
+        | nv == nv', arr == arr', idx == idx', isAdd op
+        , Just val <- other ov a b
+        , countArrayWrites revPre == 0 -> Just (reverse revPre, val, op)
+      _ -> Nothing
+
+    core stmts = case reverse stmts of
+      SArrayWrite arr idx (AVar nv) : revRest -> do
+        (pre, val, op) <- unguarded arr idx nv revRest
+        pure (pre, arr, idx, val, op)
+      _ -> Nothing
+
+    other ov a b = case (a, b) of
+      (AVar v, o) | v == ov -> Just o
+      (o, AVar v) | v == ov -> Just o
+      _                     -> Nothing
+
+    isAdd op = op == CAdd || op == CAddF
+
+-- | Number of array writes in a statement list, counting those inside
+-- branches, nested loops and parallel regions.
+countArrayWrites :: [Stmt] -> Int
+countArrayWrites = sum . map go
+  where
+    go st = case st of
+      SArrayWrite {}      -> 1
+      SIf _ thn els       -> countArrayWrites thn + countArrayWrites els
+      SLoop _ b           -> countArrayWrites b
+      SParallelRegion b   -> countArrayWrites b
+      _                   -> 0
 
 -- | A read-modify-write scatter loop body, split into the parts that the
 -- parallelizer checks and codegen turns into a compare-and-swap loop:

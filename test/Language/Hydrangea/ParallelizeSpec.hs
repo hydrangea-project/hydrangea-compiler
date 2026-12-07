@@ -413,3 +413,41 @@ spec = describe "Parallelize" $ do
         lsExec outerSpec `shouldBe` Parallel (ParallelSpec ParallelGeneric Nothing Nothing)
         lsExec innerSpec `shouldBe` Serial
       _ -> expectationFailure "Expected outer loop with nested reduction"
+
+  describe "loop bodies with several updates" $ do
+    let upd k g =
+          [ SAssign ("idx" <> k) (RArrayLoad (AVar ("routes" <> k)) (AVar "i"))
+          , SAssign ("g" <> k) (RArrayLoad (AVar g) (AVar "i"))
+          , SIf (AVar ("g" <> k))
+              [ SAssign ("old" <> k) (RArrayLoad (AVar "out") (AVar ("idx" <> k)))
+              , SAssign ("new" <> k) (RBinOp CAdd (AVar ("old" <> k)) (AInt 1))
+              , SArrayWrite (AVar "out") (AVar ("idx" <> k)) (AVar ("new" <> k))
+              ]
+              []
+          ]
+        mkLoop body = SLoop (LoopSpec ["i"] [IConst 8] Serial Nothing LoopPlain []) body
+        mkProcWith body =
+          (mkProc "p" [] [mkLoop body])
+            { procArrayFacts =
+                Map.fromList
+                  [ ("out", ArrayFact True True False False)
+                  , ("routesa", ArrayFact False False True False)
+                  , ("routesb", ArrayFact False False True False)
+                  , ("ga", ArrayFact False False True False)
+                  , ("gb", ArrayFact False False True False)
+                  ]
+            , procTypeEnv = Map.fromList [("out", CTArray CTInt64)]
+            }
+        execOf proc = case procBody (parallelizeProc proc) of
+          [SLoop spec' _] -> Just (lsExec spec')
+          _               -> Nothing
+    it "splits a body into its guarded updates" $
+      fmap length (splitAddUpdates (upd "a" "ga" ++ upd "b" "gb")) `shouldBe` Just 2
+    it "privatizes every update of a two-update body" $
+      execOf (mkProcWith (upd "a" "ga" ++ upd "b" "gb"))
+        `shouldBe` Just (Parallel (ParallelSpec ParallelScatterPrivatizedIntAdd Nothing Nothing))
+    it "rejects a body whose prefix hides an overwrite of the destination" $ do
+      let hidden = [SIf (AVar "ga") [SArrayWrite (AVar "out") (AInt 0) (AInt 7)] []]
+          body = hidden ++ upd "b" "gb"
+      splitAddUpdates body `shouldBe` Nothing
+      execOf (mkProcWith body) `shouldBe` Just Serial

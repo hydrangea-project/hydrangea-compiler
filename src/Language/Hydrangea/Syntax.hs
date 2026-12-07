@@ -383,6 +383,12 @@ data Exp a
     -- from @dflt@, using the shared combine function @c@.
     -- Fields: combine, defaults, phases.
     EScatterGen a (Exp a) (Exp a) [ScatterGenPhase a]
+  | -- | Generator-driven scatter phases with no order between them: a scatter
+    -- whose index, value and guard streams are appends of generates, one phase
+    -- per part.  The contributions to a cell may be combined in any order, so
+    -- lowering may run several phases in one loop.
+    -- Fields: combine, defaults, phases.
+    EScatterPar a (Exp a) (Exp a) [ScatterGenPhase a]
   | -- | Gather values from an array using an index array
     EGather a (Exp a) (Exp a)
   | -- | Index into an array: index, array
@@ -518,6 +524,7 @@ firstParam = \case
   EScatterGenerate a _ _ _ _ -> a
   EScatterChain a _ _ _ -> a
   EScatterGen a _ _ _ -> a
+  EScatterPar a _ _ _ -> a
   EGather a _ _ -> a
   EIndex a _ _ -> a
   ECheckIndex a _ _ _ -> a
@@ -687,6 +694,9 @@ mapSubExps f e = case e of
     EScatterChain a (f c) (f d) [ScatterPhase (f i) (f v) (f <$> mg) | ScatterPhase i v mg <- phases]
   EScatterGen a c d phases ->
     EScatterGen a (f c) (f d)
+      [ScatterGenPhase (f sh) (f i) (f v) (f <$> mg) | ScatterGenPhase sh i v mg <- phases]
+  EScatterPar a c d phases ->
+    EScatterPar a (f c) (f d)
       [ScatterGenPhase (f sh) (f i) (f v) (f <$> mg) | ScatterGenPhase sh i v mg <- phases]
   EGather a i arr -> EGather a (f i) (f arr)
   EIndex a i arr -> EIndex a (f i) (f arr)

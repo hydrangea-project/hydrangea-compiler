@@ -925,6 +925,7 @@ eval expr = case expr of
       gv <- traverse eval mgE
       pure (iv, Just vv, gv)
     scatterPhases r c dv ps
+  EScatterPar r cE dE phases -> eval (EScatterGen r cE dE phases)
   EScatterGen r cE dE phases -> do
     c <- eval cE
     dv <- eval dE

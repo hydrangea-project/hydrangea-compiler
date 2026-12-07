@@ -29,6 +29,7 @@ module Language.Hydrangea.Parallelize
   , parallelizeStmts
   ) where
 
+import Control.Monad (guard)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (isJust, listToMaybe)
@@ -314,6 +315,7 @@ isInjectiveScatterIndex spec idxExpr =
 -- body does not match this pattern.
 detectInjectiveScatterKernel :: LoopSpec -> [Stmt] -> Maybe ScatterKernelInfo
 detectInjectiveScatterKernel spec body = do
+  guard (countArrayWrites body == 1)
   let env = buildIndexEnv body
   (destArr, writeIdx) <- case
     [ (arr, expr)
@@ -370,7 +372,31 @@ scatterAtomicAddBody body = case reverse body of
 -- writes the result back to the same index.  Returns the destination
 -- array and the value element type on success.
 detectScatterAtomicAddKernel :: LoopSpec -> [Stmt] -> Maybe ScatterAtomicAddInfo
-detectScatterAtomicAddKernel spec body = do
+detectScatterAtomicAddKernel spec body
+  | countArrayWrites body == 1 = detectSingleAtomicAddKernel spec body
+  | otherwise                  = detectMultiAtomicAddKernel spec body
+
+-- | A body of several additive updates to one destination ('splitAddUpdates').
+-- Every update adds the same element type, so one atomic or privatized
+-- strategy covers them all.  Nothing else in the body may use the
+-- destination, whose contents depend on the schedule while the loop runs.
+detectMultiAtomicAddKernel :: LoopSpec -> [Stmt] -> Maybe ScatterAtomicAddInfo
+detectMultiAtomicAddKernel spec body = do
+  us@(u0 : _) <- splitAddUpdates body
+  dest <- case auArray u0 of
+    AVar d -> Just d
+    _      -> Nothing
+  let tyOf op = if op == CAdd then CTInt64 else CTDouble
+      ty = tyOf (auOp u0)
+      prefixes = concat [auOuterPrefix u ++ auBranchPrefix u | u <- us]
+  guard (all (\u -> auArray u == AVar dest && tyOf (auOp u) == ty) us)
+  guard (dest `S.notMember` usedVarsStmts prefixes)
+  guard (isParallelTripCount (loopTripCount spec))
+  pure (ScatterAtomicAddInfo dest ty)
+
+-- | The single-update case: the body's only array write is the update.
+detectSingleAtomicAddKernel :: LoopSpec -> [Stmt] -> Maybe ScatterAtomicAddInfo
+detectSingleAtomicAddKernel spec body = do
   let (_, atomicBody) = scatterAtomicAddBody body
       env             = buildIndexEnv body
   (destArr, writeIdx, newVar) <- case
@@ -577,6 +603,7 @@ rhsDependsOnArray defs arr seen rhs = case rhs of
 detectScatterAtomicWriteKernel
   :: DefEnv -> Map CVar CType -> LoopSpec -> [Stmt] -> Maybe ScatterAtomicWriteInfo
 detectScatterAtomicWriteKernel defEnv typeEnv spec body = do
+  guard (countArrayWrites body == 1)
   let (_, coreBody) = scatterAtomicAddBody body
   (destArr, idxAtom, valVar) <- case
     [ (arr, idxAtom, v)
@@ -749,6 +776,7 @@ perIterationDefEnv defEnv dest procStmts loopBody
 factsPermitRMWScatterLoop
   :: ArrayFacts -> DefEnv -> Map CVar CType -> [Stmt] -> LoopSpec -> [Stmt] -> Maybe CType
 factsPermitRMWScatterLoop arrayFacts defEnv typeEnv procStmts spec body = do
+  guard (countArrayWrites body == 1)
   rmw <- decomposeRMWScatter body
   dest <- case rmwArray rmw of
     AVar d -> Just d

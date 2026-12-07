@@ -30,6 +30,7 @@ import Data.ByteString.Lazy.Char8 (ByteString)
 import Data.ByteString.Lazy.Char8 qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
+import Data.List (partition)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as S
@@ -2675,6 +2676,19 @@ lowerExpDefault expr = case expr of
                    )
     pure (sd ++ concat phaseStmts, ad)
 
+  -- Unordered phases.  When the combine is an addition, phases over the same
+  -- shape share one loop whose body runs every phase's update for its index;
+  -- the parallelizer handles a loop of several additive updates.  Any other
+  -- combine gets one loop per phase.
+  EScatterPar _ combExp defaultsExp phases -> do
+    mOp <- combineOperator combExp
+    let additive = maybe False ((`elem` [CAdd, CAddF]) . lowerBinOp) mOp
+        groups = if additive then groupPhasesByShape phases else map pure phases
+    (sd, ad) <- lowerScatterTarget lowerExp defaultsExp
+    groupStmts <- forPhasesBackward groups $ \written later grp ->
+      lowerPhaseGroup sd ad combExp written later grp
+    pure (sd ++ concat groupStmts, ad)
+
   EScatterGen _ combExp defaultsExp phases -> do
     -- Each phase iterates over its own shape σ and inlines the generator
     -- bodies for index, value, and (optionally) guard directly into the loop;
@@ -5067,6 +5081,54 @@ privatizeScatterOperands target defs operands
     aliases = targetAliases target defs
     aliased (AVar v) = S.member v aliases
     aliased _        = False
+
+-- | Group phases by source shape (ignoring source positions), keeping the
+-- order in which each shape first appears.
+groupPhasesByShape :: [ScatterGenPhase Range] -> [[ScatterGenPhase Range]]
+groupPhasesByShape [] = []
+groupPhasesByShape (p : ps) =
+  let (same, rest) = partition (\q -> key q == key p) ps
+  in (p : same) : groupPhasesByShape rest
+  where
+    key q = () <$ sgpShape q
+
+-- | One loop over a group's shared 1-D source shape.  The body evaluates each
+-- phase's route, value and guard for the index and then applies that phase's
+-- read-modify-write to the target.
+lowerPhaseGroup
+  :: [Stmt] -> Atom -> Exp Range -> Bool -> Set CVar -> [ScatterGenPhase Range] -> LowerM [Stmt]
+lowerPhaseGroup _ _ _ _ _ [] = pure []
+lowerPhaseGroup sd ad combExp written later grp@(p0 : _) = do
+  (sshp, ashp) <- lowerExp (sgpShape p0)
+  n <- freshCVar "n"
+  i <- freshIterVar "i"
+  (hoisted, parts) <- foldM (lowerPhase i) ([], []) grp
+  (kernels, snapSetup) <-
+    privatizePhaseStreams written later ad (sd ++ hoisted) [k | (k, _, _) <- parts]
+  let body = concat
+        [ k ++ maybe upd (\g -> [SIf g upd []]) mGuard
+        | (k, (_, mGuard, upd)) <- zip kernels parts ]
+  pure ( sshp ++ hoisted ++ snapSetup
+       ++ [ SAssign n (RShapeSize ashp)
+          , SLoop (LoopSpec [i] [atomToIndexExpr (AVar n)] Serial Nothing LoopPlain []) body
+          ] )
+  where
+    lowerPhase i (hoisted, parts) (ScatterGenPhase _ idxFnExp valFnExp mGuardFnExp) = do
+      val <- freshCVar "val"
+      oldVal <- freshCVar "old"
+      newVal <- freshCVar "new"
+      idx <- freshCVar "idx"
+      combStmts <- inlineScatterCombine ad combExp val oldVal newVal
+      routeStmts <- inlineArrayFn1D idxFnExp i idx
+      valStmts <- inlineArrayFn1D valFnExp i val
+      (guardStmts, mGuard) <- case mGuardFnExp of
+        Nothing -> pure ([], Nothing)
+        Just guardFnExp -> do
+          guardVal <- freshCVar "guard"
+          gs <- inlineArrayFn1D guardFnExp i guardVal
+          pure (gs, Just (AVar guardVal))
+      (calls, kernel) <- hoistZeroArgValueProcCallsWith (sd ++ hoisted) (routeStmts ++ valStmts ++ guardStmts)
+      pure (hoisted ++ calls, parts ++ [(kernel, mGuard, scatterCombineWrite ad (AVar idx) oldVal newVal combStmts)])
 
 -- | 'forM' over a scatter's phases, run last to first.  Each step learns
 -- whether an earlier phase exists (every phase writes the target) and which

@@ -337,6 +337,10 @@ anyExp p expr
           anyExp p c || anyExp p d
             || any (\ph -> anyExp p (sgpShape ph) || anyExp p (sgpIndexFn ph) || anyExp p (sgpValueFn ph)
                             || maybe False (anyExp p) (sgpGuardFn ph)) phases
+        EScatterPar _ c d phases ->
+          anyExp p c || anyExp p d
+            || any (\ph -> anyExp p (sgpShape ph) || anyExp p (sgpIndexFn ph) || anyExp p (sgpValueFn ph)
+                            || maybe False (anyExp p) (sgpGuardFn ph)) phases
         EGather _ idx arr -> anyExp p idx || anyExp p arr
         EIndex _ idx arr -> anyExp p idx || anyExp p arr
         ECheckIndex _ idx def arr -> anyExp p idx || anyExp p def || anyExp p arr
@@ -420,6 +424,9 @@ countNodes p expr =
           countNodes p c + countNodes p d
             + sum [countNodes p (spIndex ph) + countNodes p (spValues ph) + maybe 0 (countNodes p) (spGuard ph) | ph <- phases]
         EScatterGen _ c d phases ->
+          countNodes p c + countNodes p d
+            + sum [countNodes p (sgpShape ph) + countNodes p (sgpIndexFn ph) + countNodes p (sgpValueFn ph) + maybe 0 (countNodes p) (sgpGuardFn ph) | ph <- phases]
+        EScatterPar _ c d phases ->
           countNodes p c + countNodes p d
             + sum [countNodes p (sgpShape ph) + countNodes p (sgpIndexFn ph) + countNodes p (sgpValueFn ph) + maybe 0 (countNodes p) (sgpGuardFn ph) | ph <- phases]
         EGather _ idx arr -> countNodes p idx + countNodes p arr

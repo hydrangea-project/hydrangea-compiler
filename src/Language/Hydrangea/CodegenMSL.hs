@@ -68,7 +68,6 @@ import Language.Hydrangea.CodegenC
     celemTypeLetter,
     codegenProgramWithOptions,
     defaultCodegenOptions,
-    detectAtomicScatterAddLoop,
     inferArrayElemTypesFromStmts,
     isFloatArithBinOp,
     isMathFloatOp,
@@ -2575,25 +2574,20 @@ genMSLBody iter execPolicy inArrs outArrs typeEnv arrayElemTys hoistedCallMap pr
       tupDefs = collectTupleDefs stmts
       bodyLines = case scatterStrategy of
         Just _ ->
-          case detectAtomicScatterAddLoop stmts of
-            Just (outerPrefix, branchPrefix, mGuard, arrAtom, idxAtom, valAtom) ->
-              let outerStr = concatMap (genMSLStmt 1 iter allInArrs outArrs typeEnv arrayElemTys hoistedCallMap tupDefs) outerPrefix
-                  branchStr depth = concatMap (genMSLStmt depth iter allInArrs outArrs typeEnv arrayElemTys hoistedCallMap tupDefs) branchPrefix
-                  atomicLine depth = genMSLAtomicAdd depth iter allInArrs typeEnv arrayElemTys arrAtom idxAtom valAtom
-               in case mGuard of
-                    Nothing -> outerStr ++ branchStr 1 ++ atomicLine 1
-                    Just cond ->
-                      outerStr
-                        ++ "    if ("
-                        ++ genMSLAtom iter cond
-                        ++ ") {\n"
-                        ++ branchStr 2
-                        ++ atomicLine 2
-                        ++ "    }\n"
+          case CFG.splitAddUpdates stmts of
+            Just updates -> concatMap genUpdate updates
             Nothing ->
               concatMap (genMSLStmt 1 iter allInArrs outArrs typeEnv arrayElemTys hoistedCallMap tupDefs) stmts
         Nothing ->
           concatMap (genMSLStmt 1 iter allInArrs outArrs typeEnv arrayElemTys hoistedCallMap tupDefs) stmts
+      genStmtsAt depth = concatMap (genMSLStmt depth iter allInArrs outArrs typeEnv arrayElemTys hoistedCallMap tupDefs)
+      genUpdate u =
+        let core depth =
+              genStmtsAt depth (CFG.auBranchPrefix u)
+                ++ genMSLAtomicAdd depth iter allInArrs typeEnv arrayElemTys (CFG.auArray u) (CFG.auIndex u) (CFG.auValue u)
+         in genStmtsAt 1 (CFG.auOuterPrefix u) ++ case CFG.auGuard u of
+              Nothing -> core 1
+              Just cond -> "    if (" ++ genMSLAtom iter cond ++ ") {\n" ++ core 2 ++ "    }\n"
    in declLines ++ aliasDefLines ++ bodyLines
   where
     -- On the GPU, every scatter-add must use atomics. The CPU parallelizer

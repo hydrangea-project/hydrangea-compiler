@@ -131,6 +131,7 @@ accumulatingNode = \case
   EScatterGenerate {}  -> True
   EScatterChain {}     -> True
   EScatterGen {}       -> True
+  EScatterPar {}       -> True
   ECompact {}          -> True
   EWriteArray {}       -> True
   EWriteArrayFloat {}  -> True
@@ -188,6 +189,11 @@ usedOnceOutsideLoops v e = occ False e <= 1
       EScatterChain _ c d phases ->
         occ True c + occ rep d + sum (map (occ rep) (concatMap phaseExps phases))
       EScatterGen _ c d phases ->
+        occ True c + occ rep d
+          + sum [ occ rep (sgpShape ph) + occ True (sgpIndexFn ph) + occ True (sgpValueFn ph)
+                    + maybe 0 (occ True) (sgpGuardFn ph)
+                | ph <- phases ]
+      EScatterPar _ c d phases ->
         occ True c + occ rep d
           + sum [ occ rep (sgpShape ph) + occ True (sgpIndexFn ph) + occ True (sgpValueFn ph)
                     + maybe 0 (occ True) (sgpGuardFn ph)
@@ -296,6 +302,9 @@ children = \case
   EScatterGenerate _ c d i g -> [c, d, i, g]
   EScatterChain _ c d phases -> c : d : concatMap phaseExps phases
   EScatterGen _ c d phases ->
+    c : d : concat [ [sgpShape ph, sgpIndexFn ph, sgpValueFn ph] ++ maybe [] pure (sgpGuardFn ph)
+                   | ph <- phases ]
+  EScatterPar _ c d phases ->
     c : d : concat [ [sgpShape ph, sgpIndexFn ph, sgpValueFn ph] ++ maybe [] pure (sgpGuardFn ph)
                    | ph <- phases ]
   EGather _ i arr -> [i, arr]

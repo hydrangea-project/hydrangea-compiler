@@ -1934,6 +1934,8 @@ infer (EScatterGuarded _ comb defaults idxArr vals guardArr) = do
 infer (EScatterGenerate _ comb defaults idxArr valFn) =
   infer (EScatter (firstParam defaults) comb defaults idxArr
            (EGenerate (firstParam idxArr) (EShapeOf (firstParam idxArr) idxArr) valFn))
+infer (EScatterPar ann comb defaults phases) =
+  infer (EScatterGen ann comb defaults phases)
 infer (EScatterGen ann comb defaults phases) =
   -- Desugar to EScatterChain by lifting each per-phase generator body into an
   -- EGenerate of the phase's shape, so typing reuses the established
