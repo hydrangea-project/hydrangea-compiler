@@ -1820,6 +1820,26 @@ spec = do
           checkDecsWithOptions defaultFrontendOptions { frontendMaterialize = True }
             defaultInferOptions defaultPipelineOptions decs
 
+    it "writes out let-bound producers" $ do
+      decs <- either (fail . ("parse: " ++)) pure $ readDecs $ BS.pack $ unlines
+        [ "let main ="
+        , "  let ys = generate [100] (fn [i] => i * 3) in"
+        , "  generate [100] (fn [i] => index [99 - i] ys)" ]
+      let allocs opts = do
+            csrc <- compileToCOptIOWithAllOptions opts defaultInferOptions defaultPipelineOptions
+                      defaultCodegenOptions False decs
+            pure (length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)))
+      allocs defaultFrontendOptions { frontendMaterialize = True } >>= (`shouldBe` 2)
+
+    it "compiles reified generates that return an index component or a loaded value" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let tbl = generate [4] (let f [i] = 3 - i in f)"
+        , "let r = let keep a b = a in scatter_guarded keep (fill [8] 0)"
+        , "  (reify (generate [4, 2] (let d [j, k] = index [j] tbl + k in d)))"
+        , "  (reify (generate [4, 2] (let v [j, k] = j in v)))"
+        , "  (reify (generate [4, 2] (let g [j, k] = k < 1 in g)))"
+        ]
+
 -- | 'checkInlineSrc' with the runtime's reference-count checker enabled.
 checkWithRcCheck :: BS.ByteString -> IO ()
 checkWithRcCheck src =

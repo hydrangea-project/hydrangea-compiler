@@ -535,6 +535,7 @@ firstParam = \case
   EGetEnvString a _ -> a
   EStencil a _ _ _ -> a
   EBoundLetIn a _ _ _ _ -> a
+  EIterate a _ _ _ -> a
   EReify a _ -> a
 
 deriving instance (Show a) => Show (Exp a)

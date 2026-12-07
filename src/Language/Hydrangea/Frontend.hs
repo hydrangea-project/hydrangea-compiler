@@ -109,9 +109,9 @@ preprocessDecsWithOptions opts decs =
   in rewriteTemporalDecs (map uncurryLambdaDec f)
 
 -- | The materialising baseline: every producer that is the array operand of
--- another array operation is wrapped in 'EReify', so lowering writes it to
--- memory instead of reading it in place, and every array operation makes its
--- own pass over memory.
+-- another array operation, or is bound by a local @let@, is wrapped in
+-- 'EReify', so lowering writes it to memory instead of reading it in place,
+-- and every array operation makes its own pass over memory.
 materializeDec :: Dec Range -> Dec Range
 materializeDec (Dec a name pats mp mt body) = Dec a name pats mp mt (materializeExp body)
 
@@ -125,6 +125,7 @@ materializeExp e = case mapSubExps materializeExp e of
   EGather a i x -> EGather a (m i) (m x)
   EIndex a i x -> EIndex a i (m x)
   EAppend a x y -> EAppend a (m x) (m y)
+  ELetIn a (Dec da name [] mp mt rhs) body -> ELetIn a (Dec da name [] mp mt (m rhs)) body
   e' -> e'
   where
     m x = if producer x then EReify (firstParam x) x else x

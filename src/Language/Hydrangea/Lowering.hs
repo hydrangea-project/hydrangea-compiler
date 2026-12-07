@@ -1006,7 +1006,7 @@ lowerExpDefault expr = case expr of
         n <- freshCVar "n"
         bodyStmts <- inlineArrayFn1D fnExp i _val
         valTy <- ctypeOfAtom (AVar _val)
-        registerCType arr (CTArray valTy)
+        registerArrayOf arr valTy
         markArrayFreshWriteOnce arr
         markContiguousWriteArray arr
         pure ( [ SAssign arr (RArrayAlloc as')
@@ -1030,7 +1030,7 @@ lowerExpDefault expr = case expr of
         registerCType idx  CTTuple
         bodyStmts <- inlineArrayFn fnExp idx _val
         valTy <- ctypeOfAtom (AVar _val)
-        registerCType arr (CTArray valTy)
+        registerArrayOf arr valTy
         markArrayFreshWriteOnce arr
         markContiguousWriteArray arr
         pure ( [ SAssign arr  (RArrayAlloc as')
@@ -1056,7 +1056,7 @@ lowerExpDefault expr = case expr of
         noteDenseLinearIndex idx i
         bodyStmts <- inlineArrayFn fnExp idx _val
         valTy <- ctypeOfAtom (AVar _val)
-        registerCType arr (CTArray valTy)
+        registerArrayOf arr valTy
         markArrayFreshWriteOnce arr
         markContiguousWriteArray arr
         pure ( [ SAssign arr (RArrayAlloc as')
@@ -1075,7 +1075,7 @@ lowerExpDefault expr = case expr of
     arr <- freshCVar "arr"
     i <- freshIterVar "i"
     valTy <- ctypeOfAtom av
-    registerCType arr (CTArray valTy)
+    registerArrayOf arr valTy
     markArrayFreshWriteOnce arr
     markContiguousWriteArray arr
     case shapeLength1DExp shape of
@@ -1120,7 +1120,7 @@ lowerExpDefault expr = case expr of
       _          -> pure ()
     bodyStmts <- inlineScalarFn fnExp elem' val
     valTy <- ctypeOfAtom (AVar val)
-    registerCType arr (CTArray valTy)
+    registerArrayOf arr valTy
     noteReadOnlyAtom aa
     markArrayFreshWriteOnce arr
     noteDenseReadAtom aa
@@ -1150,7 +1150,7 @@ lowerExpDefault expr = case expr of
     val <- freshCVar "val"
     bodyStmts <- inlineBinaryFn fnExp e1 e2 val
     valTy <- ctypeOfAtom (AVar val)
-    registerCType arr (CTArray valTy)
+    registerArrayOf arr valTy
     noteReadOnlyAtom a1
     noteReadOnlyAtom a2
     markArrayFreshWriteOnce arr
@@ -1191,7 +1191,7 @@ lowerExpDefault expr = case expr of
     let elemTy = case arrTy of CTArray et -> et; _ -> CTUnknown
     registerCType e1 elemTy
     registerCType e2 elemTy
-    registerCType outArr (CTArray elemTy)
+    registerArrayOf outArr elemTy
     noteReadOnlyAtom a1
     noteReadOnlyAtom a2
     markArrayFreshWriteOnce outArr
@@ -1493,7 +1493,7 @@ lowerExpDefault expr = case expr of
     -- Only register concrete types; CTUnknown must not enter procTypeEnv.
     when (accTy /= CTUnknown) $ do
       registerCType acc accTy
-      registerCType outArr (CTArray accTy)
+      registerArrayOf outArr accTy
     propagatePairInfo acc ai
     -- Fix 1: use lowerReductionStep so the inner LoopReduction carries a
     -- ReductionSpec (enables the SIMD reduction clause, same as other sites).
@@ -1976,7 +1976,7 @@ lowerExpDefault expr = case expr of
     registerCType nbShp CTTuple
     registerCType cnt (CTArray CTInt64)
     registerCType off (CTArray CTInt64)
-    when (elemTy /= CTUnknown) $ registerCType out (CTArray elemTy)
+    registerArrayOf out elemTy
     -- Compacting arrays of arrays stays serial (see 'storesArrays').
     let par
           | hasArrayLeaves elemTy = Serial
@@ -4479,6 +4479,15 @@ registerCType :: CVar -> CType -> LowerM ()
 registerCType v ct = modify' $ \st ->
   st { lsTypeEnv = M.insert v ct (lsTypeEnv st) }
 
+-- | Record @arr@ as an array of @elemTy@, unless the element type is not known
+-- yet (a value loaded from an array whose own type lowering has not seen).
+-- An @array of unknown@ entry would block 'CFGTyping' from recovering the
+-- element type from the array's writes.
+registerArrayOf :: CVar -> CType -> LowerM ()
+registerArrayOf arr elemTy
+  | elemTy == CTUnknown = pure ()
+  | otherwise = registerCType arr (CTArray elemTy)
+
 emptyArrayFact :: ArrayFact
 emptyArrayFact = ArrayFact
   { afFreshAlloc = False
@@ -4754,8 +4763,13 @@ bindPVecPats pats src = concat <$> zipWithM bindElement [0..] pats
       let projStmt
             | scalar1D = SAssign t (RAtom src)
             | otherwise = SAssign t (RProj idx src)
+      -- An index component is an integer.  Recording it here keeps a body
+      -- that returns a component unchanged (@fn [j, k] => j@) from leaving the
+      -- generated array's element type unknown.
+      registerCType t CTInt64
       case names of
         (pv:_) -> do
+          registerCType pv CTInt64
           propagateDenseLinearIndex pv (AVar t)
           pure [projStmt, SAssign pv (RAtom (AVar t))]
         [] -> pure [projStmt]
@@ -4864,7 +4878,7 @@ snapshotArray src = do
   registerCType shpV CTTuple
   registerCType nV CTInt64
   registerCType elemV elemTy
-  registerCType snapV (CTArray elemTy)
+  registerArrayOf snapV elemTy
   markArrayFreshWriteOnce snapV
   markContiguousWriteArray snapV
   pure
@@ -5206,7 +5220,7 @@ lowerBlockReduce1D fnExp initAtom n elemAt acc = do
       e <- freshCVar "red_e"
       p <- freshCVar "red_p"
       registerCType nbShp CTTuple
-      registerCType parts (CTArray accTy)
+      registerArrayOf parts accTy
       registerCType hiLt CTBool
       mapM_ (`registerCType` accTy) [part, e0, e, p, acc]
       firstStmts <- elemAt lo e0
@@ -5341,7 +5355,7 @@ lowerScanFamily prefix reverse' inclusive fnExp initExp arrExp = do
   -- Only register concrete types; CTUnknown must not enter procTypeEnv.
   when (accTy /= CTUnknown) $ do
     registerCType acc accTy
-    registerCType outArr (CTArray accTy)
+    registerArrayOf outArr accTy
   propagatePairInfo acc ai
   bodyStmts <- inlineBinaryFn fnExp acc elem' acc
   (idxAtom, dirPrelude, loopPrelude) <-
