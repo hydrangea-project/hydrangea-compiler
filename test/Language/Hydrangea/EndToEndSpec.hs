@@ -1417,6 +1417,22 @@ spec = do
       csrc <- compileToCOptParallelIO True decs
       length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)) `shouldBe` 1
 
+  describe "reductions over ragged rows" $ do
+
+    it "stops each row at its guard's bound without changing the result" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let lens = generate [60] (fn [i] => (i * 7) % 20 - 1)"
+        , "let a = reduce_generate (+) 5 [60, 18] (fn [i, j] => if j < index [i] lens then i + 3 * j else 0)"
+        , "let b = reduce_generate (*) 1 [60, 18] (fn [i, j] => if j < index [i] lens then 1 + j % 2 else 1)"
+        , "let c = reduce_generate (+) 0 [2, 30, 18] (fn [h, i, j] => if j < index [i + 30 * h] lens then j + h else 0)"
+        ]
+
+    it "keeps the contributions of elements past the bound" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let lens = generate [60] (fn [i] => (i * 7) % 20 - 1)"
+        , "let a = reduce_generate (+) 0 [60, 18] (fn [i, j] => if j < index [i] lens then j else 1)"
+        ]
+
   describe "scatter over appends" $ do
     let route k = "(fn [s] => (s * 50) / 3000 + (" ++ k ++ "))"
         inRange k = "(fn [s] => let r = (s * 50) / 3000 + (" ++ k ++ ") in if r >= 0 then r < 50 else false)"

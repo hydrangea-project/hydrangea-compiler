@@ -87,8 +87,8 @@ raggedLoops typeEnv procStmts =
     procDefs = collectDefs procStmts
     aliasOf = aliasClosure procStmts
 
-    add acc@(loops, tys) (spec, body) =
-      case analyseLoop typeEnv procDefs aliasOf spec body of
+    add acc@(loops, tys) (encl, spec, body) =
+      case analyseLoop typeEnv procDefs aliasOf encl spec body of
         Just (iter, rl, newTys) -> (M.insert iter rl loops, M.union newTys tys)
         Nothing -> acc
 
@@ -104,16 +104,20 @@ analyseLoop
   :: Map CVar CType
   -> Map CVar [RHS]
   -> (CVar -> Set CVar)
+  -> Set CVar
   -> LoopSpec
   -> [Stmt]
   -> Maybe (CVar, RaggedLoop, Map CVar CType)
-analyseLoop typeEnv procDefs aliasOf spec body = do
+analyseLoop typeEnv procDefs aliasOf encl spec body = do
   [iter] <- Just (lsIters spec)
   [bound] <- Just (lsBounds spec)
   guard (all (== IConst 0) (lsOrigins spec))
-  guard (lsRed spec == Nothing)
-  guard (lsRole spec `notElem` [LoopFold, LoopIterate, LoopCopy, LoopReductionWrapper, LoopReduction])
-  SIf cond thn [] : revPrefix <- Just (reverse body)
+  (cond, thn, revPrefix, isRed) <- guardedForm typeEnv (reverse body)
+  if isRed
+    then guard (serialOrVector (lsExec spec) && lsRole spec `notElem` [LoopFold, LoopIterate, LoopCopy])
+    else do
+      guard (lsRed spec == Nothing)
+      guard (lsRole spec `notElem` [LoopFold, LoopIterate, LoopCopy, LoopReductionWrapper, LoopReduction])
   let prefix = reverse revPrefix
   guard (not (any hasBreakOrReturn thn))
   -- The prefix must be pure: straight-line assignments, each defined once,
@@ -130,6 +134,47 @@ analyseLoop typeEnv procDefs aliasOf spec body = do
         Just [r] -> Just r
         _ -> Nothing
       written = S.unions (map aliasOf (S.toList (writtenArrays body)))
+      -- Variables the body assigns outside the prefix's single definitions
+      -- (the guarded arm, an accumulator): never loop-invariant.
+      bodyAssigned = M.keysSet (collectDefs body) `S.difference` M.keysSet defs
+      -- Component @i@ of a tuple the prefix builds, @ix = (a0, ..., an)@.
+      -- Only in a 1-D loop: its slice is copied with the iterator at 0.
+      tupleComponent ix i = do
+        guard (null ndInfo)
+        RTuple as <- def ix
+        guard (i >= 0 && fromIntegral i < length as)
+        Just (as !! fromIntegral i)
+      -- A row-major view of the iterator: @idx = flat_to_nd(base + iter, shp)@
+      -- with @base = J * W@, @W@ the last extent of @shp@ and the loop's
+      -- bound, and @J@ an enclosing loop's iterator (so @J >= 0@).  For
+      -- @0 <= iter < W@ the last coordinate is @iter@ and the others are those
+      -- of @flat_to_nd(base, shp)@, independent of @iter@.  Returns the rank.
+      rowMajor idxV = do
+        RFlatToNd (AVar flat) (AVar shp) <- def idxV
+        RBinOp CAdd a b <- def flat
+        baseV <- case (a, b) of
+          (AVar x, AVar y) | y == iter, x /= iter -> Just x
+                           | x == iter, y /= iter -> Just y
+          _ -> Nothing
+        Nothing <- Just (def baseV)
+        guard (not (baseV `S.member` bodyAssigned))
+        Just [RBinOp CMul p q] <- Just (M.lookup baseV procDefs)
+        Just [RTuple comps] <- Just (M.lookup shp procDefs)
+        guard (length comps >= 2)
+        let w = last comps
+            sameW x = x == w || case x of
+              AVar v -> M.lookup v procDefs == Just [RShapeLast (AVar shp)]
+              _ -> False
+            jOk x = case x of
+              AVar jv -> jv `S.member` encl
+              _ -> False
+            boundOk = case bound of
+              IVar bv -> sameW (AVar bv)
+              IConst c -> w == AInt c
+              _ -> False
+        guard ((jOk p && sameW q) || (jOk q && sameW p))
+        guard boundOk
+        Just (length comps)
       -- The 2-D view, if the body recovers (row, col) from the flat index.
       ndInfo = listToMaybe
         [ (nd, n, m)
@@ -148,6 +193,9 @@ analyseLoop typeEnv procDefs aliasOf spec body = do
         | v == iter = Just RIter
         | otherwise = case def v of
             Just (RAtom (AVar w)) -> coord w
+            Just (RProj i (AVar ix))
+              | Just rank <- rowMajor ix, i == fromIntegral rank - 1 -> Just RIter
+              | Just (AVar w) <- tupleComponent ix i -> coord w
             Just (RProj 0 (AVar nd)) | Just (nd', _, _) <- ndInfo, nd == nd' -> Just RRow
             Just (RProj 1 (AVar nd)) | Just (nd', _, _) <- ndInfo, nd == nd' -> Just RCol
             _ -> Nothing
@@ -160,12 +208,23 @@ analyseLoop typeEnv procDefs aliasOf spec body = do
         | v `S.member` seen = Nothing
         | Just c <- coord v = Just (S.singleton c)
         | v `S.member` condDefined = Nothing
+        | Just (RProj i (AVar ix)) <- def v
+        , Just rank <- rowMajor ix, i < fromIntegral rank - 1 = Just S.empty
+        -- A component of a tuple the body builds is that component.
+        | Just (RProj i (AVar ix)) <- def v
+        , Just c <- tupleComponent ix i = roots' c
         | otherwise = case def v of
-            Nothing -> Just S.empty              -- defined outside the loop
+            Nothing
+              | v `S.member` bodyAssigned -> Nothing
+              | otherwise -> Just S.empty        -- defined outside the loop
             Just rhs -> do
               guard (typeKnown v)
               atoms <- sliceableAtoms rhs
               S.unions <$> traverse (rootsAtom (S.insert v seen)) atoms
+      roots' a = case a of
+        AVar w -> rootsVar S.empty w
+        AVecVar _ -> Nothing
+        _ -> Just S.empty
       rootsAtom seen (AVar w) = rootsVar seen w
       rootsAtom _ (AVecVar _) = Nothing
       rootsAtom _ _ = Just S.empty
@@ -210,8 +269,10 @@ analyseLoop typeEnv procDefs aliasOf spec body = do
   case ndInfo of
     Nothing -> do
       -- 1-D: an invariant bound on the iterator itself.
+      -- A row-major coordinate other than the last is computed at iter = 0.
+      let iterZero v = if v == iter then Just (AInt 0) else Nothing
       (lim, tys) <- firstJust
-        [ mkLimit (const Nothing) y le
+        [ mkLimit iterZero y le
         | (RIter, y, le, rs) <- bounds, S.null rs ]
       Just (iter, RaggedLoop (Just lim) Nothing, tys)
     Just (nd, n, m) -> do
@@ -260,6 +321,9 @@ sliceOut def sub suffix a0 =
       RBinOp op a b -> RBinOp op (renameAtom ren a) (renameAtom ren b)
       RUnOp op a -> RUnOp op (renameAtom ren a)
       RArrayLoad arr ix -> RArrayLoad arr (renameAtom ren ix)
+      RProj i a -> RProj i (renameAtom ren a)
+      RFlatToNd a b -> RFlatToNd (renameAtom ren a) (renameAtom ren b)
+      RTuple as -> RTuple (map (renameAtom ren) as)
       other -> other
 
 -- | The atoms 'sliceOut' renames: the scalar operands of a slice's RHS.  An
@@ -270,6 +334,9 @@ renamedAtoms rhs = case rhs of
   RBinOp _ a b -> [a, b]
   RUnOp _ a -> [a]
   RArrayLoad _ ix -> [ix]
+  RProj _ a -> [a]
+  RFlatToNd a b -> [a, b]
+  RTuple as -> as
   _ -> []
 
 -- ---------------------------------------------------------------------------
@@ -311,15 +378,61 @@ hasBreakOrReturn stmt = case stmt of
   SParallelRegion b -> any hasBreakOrReturn b
   _ -> False  -- a break inside a nested loop exits that loop
 
--- | Every loop in a statement list, outermost first.
-allLoops :: [Stmt] -> [(LoopSpec, [Stmt])]
-allLoops = concatMap go
+-- | Every loop in a statement list, outermost first, with the iterators of
+-- the loops around it that start at 0 (so are never negative).
+allLoops :: [Stmt] -> [(Set CVar, LoopSpec, [Stmt])]
+allLoops = goList S.empty
   where
-    go stmt = case stmt of
-      SLoop spec body -> (spec, body) : allLoops body
-      SIf _ t e -> allLoops t ++ allLoops e
-      SParallelRegion b -> allLoops b
+    goList encl = concatMap (go encl)
+    go encl stmt = case stmt of
+      SLoop spec body ->
+        let encl' = if all (== IConst 0) (lsOrigins spec)
+                      then encl `S.union` S.fromList (lsIters spec) else encl
+         in (encl, spec, body) : goList encl' body
+      SIf _ t e -> goList encl t ++ goList encl e
+      SParallelRegion b -> goList encl b
       _ -> []
+
+-- | A loop with no OpenMP worksharing: dropping iterations from a serial or
+-- SIMD reduction only drops identity contributions.
+serialOrVector :: ExecPolicy -> Bool
+serialOrVector ex = case ex of
+  Serial -> True
+  Vector _ -> True
+  _ -> False
+
+-- | The guarded shape of a loop body, given reversed: a run of statements
+-- followed by @if c then ...@ with no else arm, or by an accumulation whose
+-- contribution is an exact identity when @c@ is false,
+--
+-- > if c then r = ... else r = id
+-- > acc = acc op r          -- int + with id 0, int * with id 1
+--
+-- Either way an iteration with @c@ false changes nothing.  Returns the
+-- condition, the guarded arm, the reversed prefix, and whether it is the
+-- accumulation form.
+guardedForm :: Map CVar CType -> [Stmt] -> Maybe (Atom, [Stmt], [Stmt], Bool)
+guardedForm typeEnv revBody = case revBody of
+  SIf cond thn [] : revPrefix -> Just (cond, thn, revPrefix, False)
+  SAssign acc (RBinOp op x y) : SIf cond thn [SAssign r (RAtom ident)] : revPrefix
+    | Just rv <- other acc x y, rv == r, r /= acc
+    -- The contribution is an int (accumulators are not always typed).
+    , M.lookup r typeEnv == Just CTInt64
+    , M.lookup acc typeEnv `elem` [Nothing, Just CTInt64]
+    , identityOf op == Just ident
+    , not (acc `S.member` M.keysSet (collectDefs (thn ++ revPrefix)))
+    , r `S.member` M.keysSet (collectDefs thn) ->
+        Just (cond, thn, revPrefix, True)
+  _ -> Nothing
+  where
+    other acc a b = case (a, b) of
+      (AVar u, AVar v) | u == acc -> Just v
+                       | v == acc -> Just u
+      _ -> Nothing
+    identityOf op = case op of
+      CAdd -> Just (AInt 0)
+      CMul -> Just (AInt 1)
+      _ -> Nothing
 
 -- | Every assignment in a statement list, including nested ones.
 collectDefs :: [Stmt] -> Map CVar [RHS]

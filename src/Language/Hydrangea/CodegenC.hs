@@ -37,7 +37,7 @@ import Data.Char (isAlphaNum, toUpper)
 import Data.List (nub, nubBy)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as S
 import Language.Hydrangea.CFG qualified as CFG
@@ -1059,12 +1059,18 @@ genLoop env declared spec body =
       shouldEmitSimd ie = maybe True (>= minSimdTripCount) (constantTripCount ie)
       -- Guard-derived bounds (see "Language.Hydrangea.GuardBounds").  Only
       -- single-iterator loops from 0 without a reduction or SIMD clause
-      -- qualify.
-      mRagged = case (iters, red) of
-        ([i], Nothing)
-          | raggedExecOk (CFG.lsExec spec), originFor 0 == CFG.IConst 0 ->
+      -- qualify, and serial or SIMD reductions, which have an entry only when
+      -- every dropped iteration contributes an exact identity.
+      mRagged = case iters of
+        [i]
+          | execOk (CFG.lsExec spec), originFor 0 == CFG.IConst 0 ->
               Map.lookup i (ceRaggedLoops env)
         _ -> Nothing
+      execOk = if isJust red then serialOrVector else raggedExecOk
+      serialOrVector ex = case ex of
+        CFG.Serial -> True
+        CFG.Vector _ -> True
+        _ -> False
       raggedExecOk ex = case ex of
         CFG.Serial -> True
         CFG.Parallel p -> CFG.psSimdLen p == Nothing
@@ -1440,18 +1446,7 @@ genLoop env declared spec body =
                 if alreadyDeclared
                   then empty
                   else text "/* acc */" $$ text accCType <+> text cacc <+> text "=" <+> genIndexExpr (CFG.rsInit r) <> text ";"
-           in accInit
-                $$ text "for (int64_t"
-                <+> text ci
-                <+> text "=" <+> originDoc 0 <> text ";"
-                <+> text ci
-                <+> text "<"
-                <+> endDoc 0 b
-                <> text ";"
-                <+> text ci
-                <> text "++) {"
-                $$ nest 4 (bodyDoc declared')
-                $$ text "}"
+           in accInit $$ singleFor empty ci b (bodyDoc declared')
         (execPolicy, Just r, [i], [b]) | isOmpLoopExec execPolicy ->
           let cacc = sanitize (CFG.rsAccVar r)
               ci = sanitize i
@@ -1511,7 +1506,13 @@ genLoop env declared spec body =
               vecComment = case CFG.vsTail v of
                 CFG.TailNone -> text "/* vectorized reduction loop, width =" <+> int (CFG.vsWidth v) <> text " */"
                 _ -> text "/* vectorized reduction loop, width =" <+> int (CFG.vsWidth v) <+> text "(compiler handles tail) */"
-           in if shouldEmitSimd b
+           in if isJust mRagged
+                then
+                  accInit
+                    $$ vecComment
+                    $$ singleFor (if shouldEmitSimd b then simdPragma redClause else empty)
+                         ci b (bodyDoc declared')
+              else if shouldEmitSimd b
                 then
                   accInit
                     $$ vecComment

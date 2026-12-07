@@ -957,8 +957,14 @@ parallelizeProcWithFacts arrayFacts typeEnv allocSizes stmts = go False stmts
               lsBounds spec == [IConst 1]
                 && and [ lsRed s /= Nothing | SLoop s _ <- body ]
                 && not (null [ () | SLoop _ _ <- body ])
+            -- A loop lowering already made parallel counts too.
+            alreadyParallel = case lsExec spec of
+              Parallel _ -> True
+              Workshare _ -> True
+              _ -> False
             outerBlocksInner =
               outerWillParallel
+                || alreadyParallel
                 || (lsRole spec == LoopReductionWrapper && not onceAroundReductions)
             -- Recurse into body with updated context.
             body' = go (insideParallel || outerBlocksInner) body

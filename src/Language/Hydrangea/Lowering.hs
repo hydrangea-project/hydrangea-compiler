@@ -1387,7 +1387,10 @@ lowerExpDefault expr = case expr of
                       , SAssign acc (RAtom ai)
                       , SLoop (LoopSpec [k] [atomToIndexExpr (AVar redDim)] Serial mReductionSpec LoopReduction [])
                           ( [ SAssign flatIn (RBinOp CAdd (AVar base) (AVar k))
-                            , SAssign idx (RFlatToNd (AVar flatIn) as')
+                            -- At rank 2 the index is (j, k) itself: no division.
+                            , SAssign idx (if mRank == Just 2
+                                             then RTuple [AVar j, AVar k]
+                                             else RFlatToNd (AVar flatIn) as')
                             ]
                             ++ genStmts
                             ++ bodyStmts
