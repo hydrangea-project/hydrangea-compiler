@@ -1386,6 +1386,37 @@ spec = do
       -- guard, output, block counts, block offsets; no array for the source
       length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)) `shouldBe` 4
 
+  describe "append" $ do
+
+    it "writes nested appends of generates, maps and arrays" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let xs = generate [5] (fn [i] => i * i)"
+        , "let a = append (generate [3] (fn [i] => i + 1)) (append xs (map (fn x => x - 1) xs))"
+        , "let b = append (append (generate [2] (fn [i] => float_of i)) (generate [0] (fn [i] => 9.5)))"
+        , "               (generate [4] (fn [i] => 0.5 *. float_of i))"
+        , "let c = map (fn b => if b then 1 else 0) (append (generate [3] (fn [i] => i = 1)) (generate [2] (fn [i] => i = 0)))"
+        ]
+
+    it "reduces over nested appends" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let xs = generate [50] (fn [i] => i * 3)"
+        , "let a = reduce (+) 7 (append (generate [40] (fn [i] => i)) (append xs (map (fn x => x * 2) xs)))"
+        , "let b = reduce (+.) 0.5 (append (generate [3] (fn [i] => float_of i)) (generate [4] (fn [i] => 0.25)))"
+        , "let c = reduce (let mx a b = if a < b then b else a in mx) 0 (append xs (generate [9] (fn [i] => i * 20)))"
+        ]
+
+    it "appends the result of an accumulation once" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let xs = generate [30] (fn [i] => i % 4)"
+        , "let a = let h = scatter (+) (fill [4] 0) xs xs in append h (append (generate [2] (fn [i] => index [i] h)) h)"
+        ]
+
+    it "builds no array for the parts" $ do
+      decs <- either (fail . ("parse: " ++)) pure $ readDecs $ BS.pack $ unlines
+        [ "let main = reduce (+) 0 (append (generate [40] (fn [i] => i)) (generate [50] (fn [i] => i * 2)))" ]
+      csrc <- compileToCOptParallelIO True decs
+      length (filter ("hyd_array_alloc" `isInfixOf`) (lines csrc)) `shouldBe` 1
+
   describe "iterate_until" $ do
 
     it "stops as soon as the predicate holds, or after n steps" $ withCC $

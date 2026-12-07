@@ -1172,93 +1172,68 @@ lowerExpDefault expr = case expr of
          , AVar arr
          )
 
-  EAppend _ arr1Exp arr2Exp -> do
-    (s1, a1) <- lowerExp arr1Exp
-    (s2, a2) <- lowerExp arr2Exp
-    shp1 <- freshCVar "shp1"
-    shp2 <- freshCVar "shp2"
-    n1 <- freshCVar "n1"
-    n2 <- freshCVar "n2"
-    outN <- freshCVar "out_n"
+  EAppend {} -> do
+    -- A materialised append: one write loop per part into one buffer, each
+    -- at its offset.  A generate part is inlined into its loop; any other
+    -- part is lowered to an array first.
+    parts <- forM (appendParts expr) $ \e -> do
+      i  <- freshIterVar "i"
+      el <- freshCVar "e"
+      (setup, n, perIter) <- lowerAppendPart e i el
+      pure (setup, n, i, el, perIter)
+    outN   <- freshCVar "out_n"
     outShp <- freshCVar "out_shp"
     outArr <- freshCVar "out_arr"
-    i1 <- freshIterVar "i"
-    i2 <- freshIterVar "j"
-    e1 <- freshCVar "e1"
-    e2 <- freshCVar "e2"
-    destIdx <- freshCVar "dst"
-    arrTy <- ctypeOfAtom a1
-    let elemTy = case arrTy of CTArray et -> et; _ -> CTUnknown
-    registerCType e1 elemTy
-    registerCType e2 elemTy
-    registerArrayOf outArr elemTy
-    noteReadOnlyAtom a1
-    noteReadOnlyAtom a2
+    elemTys <- forM parts $ \(_, _, _, el, _) -> ctypeOfAtom (AVar el)
+    registerArrayOf outArr (fromMaybe CTUnknown (listToMaybe (filter (/= CTUnknown) elemTys)))
     markArrayFreshWriteOnce outArr
-    noteDenseReadAtom a1
-    noteDenseReadAtom a2
     markContiguousWriteArray outArr
-    pure ( s1 ++ s2
-         ++ [ SAssign shp1 (RArrayShape a1)
-            , SAssign shp2 (RArrayShape a2)
-            , SAssign n1 (RShapeSize (AVar shp1))
-            , SAssign n2 (RShapeSize (AVar shp2))
-            , SAssign outN (RBinOp CAdd (AVar n1) (AVar n2))
-            , SAssign outShp (RTuple [AVar outN])
+    offs <- forM parts $ \_ -> freshCVar "off"
+    let ends = drop 1 offs ++ [outN]
+        -- Each part starts where the previous one ends.
+        offStmts =
+          [SAssign o (RAtom (AInt 0)) | o <- take 1 offs]
+            ++ [ SAssign end (RBinOp CAdd (AVar o) n)
+               | (end, o, (_, n, _, _, _)) <- zip3 ends offs parts ]
+    loops <- forM (zip offs parts) $ \(o, (_, n, i, el, perIter)) -> do
+      dst <- freshCVar "dst"
+      pure $ SLoop (LoopSpec [i] [atomToIndexExpr n] Serial Nothing LoopMap [])
+        ( perIter
+          ++ [ SAssign dst (RBinOp CAdd (AVar o) (AVar i))
+             , SArrayWrite (AVar outArr) (AVar dst) (AVar el) ] )
+    pure ( concat [setup | (setup, _, _, _, _) <- parts]
+         ++ offStmts
+         ++ [ SAssign outShp (RTuple [AVar outN])
             , SAssign outArr (RArrayAlloc (AVar outShp))
-            , SLoop (LoopSpec [i1] [atomToIndexExpr (AVar n1)] Serial Nothing LoopMap [])
-                [ SAssign e1 (RArrayLoad a1 (AVar i1))
-                , SArrayWrite (AVar outArr) (AVar i1) (AVar e1)
-                ]
-            , SLoop (LoopSpec [i2] [atomToIndexExpr (AVar n2)] Serial Nothing LoopMap [])
-                [ SAssign e2 (RArrayLoad a2 (AVar i2))
-                , SAssign destIdx (RBinOp CAdd (AVar n1) (AVar i2))
-                , SArrayWrite (AVar outArr) (AVar destIdx) (AVar e2)
-                ]
             ]
+         ++ loops
          , AVar outArr
          )
 
-  -- Specialised lowering for the load-bearing 1-D fusion pattern:
-  -- reduce f init (append a b) → fold f over a, then over b, with a
-  -- single scalar accumulator threaded through.  Avoids the
-  -- allocation+copy of materialising the appended array.
-  EReduce _ fnExp initExp (EAppend _ aExp bExp) -> do
+  -- reduce f init (append a b ...) folds f over each part in turn, with one
+  -- scalar accumulator threaded through: one loop per part, and the appended
+  -- array is never built.
+  EReduce _ fnExp initExp arrExp@(EAppend {}) -> do
     (si, ai) <- lowerExp initExp
-    (sa, aa) <- lowerExp aExp
-    (sb, ab) <- lowerExp bExp
-    shpA   <- freshCVar "shpA"
-    shpB   <- freshCVar "shpB"
-    nA     <- freshCVar "nA"
-    nB     <- freshCVar "nB"
     outShp <- freshCVar "out_shp"
     outArr <- freshCVar "out_arr"
     acc    <- freshCVar "acc"
-    iA     <- freshIterVar "i"
-    iB     <- freshIterVar "j"
-    elemA  <- freshCVar "eA"
-    elemB  <- freshCVar "eB"
-    (bodyA, mRedopA) <- lowerReductionStep fnExp acc elemA
-    (bodyB, _      ) <- lowerReductionStep fnExp acc elemB
-    let mReductionSpec = reductionSpecFor acc ai mRedopA
-    noteReadOnlyAtom aa
-    noteReadOnlyAtom ab
-    noteDenseReadAtom aa
-    noteDenseReadAtom ab
-    pure ( si ++ sa ++ sb
-         ++ [ SAssign shpA (RArrayShape aa)
-            , SAssign shpB (RArrayShape ab)
-            , SAssign nA (RShapeSize (AVar shpA))
-            , SAssign nB (RShapeSize (AVar shpB))
-            , SAssign outShp (RTuple [])
+    parts  <- forM (appendParts arrExp) $ \e -> do
+      i  <- freshIterVar "i"
+      el <- freshCVar "e"
+      (setup, n, perIter) <- lowerAppendPart e i el
+      (body, mRedop) <- lowerReductionStep fnExp acc el
+      pure (setup, n, i, perIter ++ body, mRedop)
+    let mReductionSpec = reductionSpecFor acc ai (listToMaybe parts >>= \(_, _, _, _, r) -> r)
+    pure ( si
+         ++ concat [setup | (setup, _, _, _, _) <- parts]
+         ++ [ SAssign outShp (RTuple [])
             , SAssign outArr (RArrayAlloc (AVar outShp))
             , SAssign acc (RAtom ai)
-            , SLoop (LoopSpec [iA] [atomToIndexExpr (AVar nA)] Serial mReductionSpec LoopReduction [])
-                ( [ SAssign elemA (RArrayLoad aa (AVar iA)) ] ++ bodyA )
-            , SLoop (LoopSpec [iB] [atomToIndexExpr (AVar nB)] Serial mReductionSpec LoopReduction [])
-                ( [ SAssign elemB (RArrayLoad ab (AVar iB)) ] ++ bodyB )
-            , SArrayWrite (AVar outArr) (AInt 0) (AVar acc)
             ]
+         ++ [ SLoop (LoopSpec [i] [atomToIndexExpr n] Serial mReductionSpec LoopReduction []) body
+            | (_, n, i, body, _) <- parts ]
+         ++ [ SArrayWrite (AVar outArr) (AInt 0) (AVar acc) ]
          , AVar outArr
          )
 
@@ -5510,6 +5485,42 @@ inlineArrayFn fnExp paramVar resultVar = case fnExp of
             pure $ sf ++ partStmts
           Nothing -> pure $ sf ++ [SAssign resultVar (RCall "__apply" [af, AVar paramVar])]
       _ -> pure $ sf ++ [SAssign resultVar (RCall "__apply" [af, AVar paramVar])]
+
+-- | The parts of a nested append, in order.
+appendParts :: Exp Range -> [Exp Range]
+appendParts (EAppend _ a b) = appendParts a ++ appendParts b
+appendParts e = [e]
+
+-- | One 1-D part of an append consumed by a loop over @i@: setup statements,
+-- the trip count, and the per-iteration statements binding @el@ to element
+-- @i@.  A generate (under any local functions it uses) is inlined; anything
+-- else is lowered to an array and read.
+lowerAppendPart :: Exp Range -> CVar -> CVar -> LowerM ([Stmt], Atom, [Stmt])
+lowerAppendPart e i el = case e of
+  ELetIn _ (Dec _ name pats@(_ : _) _ _ body) rest
+    | endsInGenerate rest -> registerFn name pats body >> lowerAppendPart rest i el
+  EGenerate _ shapeExp genExp -> do
+    (ss, as') <- lowerExp shapeExp
+    n <- freshCVar "n"
+    body <- inlineArrayFn1D genExp i el
+    pure (ss ++ [SAssign n (RShapeSize as')], AVar n, body)
+  _ -> do
+    (ss, src) <- lowerExp e
+    srcTy <- ctypeOfAtom src
+    case srcTy of
+      CTArray et | et /= CTUnknown -> registerCType el et
+      _ -> pure ()
+    noteReadOnlyAtom src
+    noteDenseReadAtom src
+    shp <- freshCVar "shp"
+    n <- freshCVar "n"
+    pure ( ss ++ [SAssign shp (RArrayShape src), SAssign n (RShapeSize (AVar shp))]
+         , AVar n, [SAssign el (RArrayLoad src (AVar i))] )
+  where
+    endsInGenerate x = case x of
+      ELetIn _ (Dec _ _ (_ : _) _ _ _) rest -> endsInGenerate rest
+      EGenerate {} -> True
+      _ -> False
 
 -- | Strip any leading 'ELetIn' function-definition wrappers, registering each
 -- function along the way, and return the generator function expression if the
