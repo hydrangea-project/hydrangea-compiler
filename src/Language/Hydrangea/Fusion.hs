@@ -710,7 +710,6 @@ data Producer a = Producer
 
 -- | Abstract representation of a scatter-style write operation.
 --
--- Mirrors the Rocq @scatter_kernel@ record in @theory/Fusion/Scatter.v@.
 -- Both @EScatter@/@EScatterGuarded@ and @EPermute@ can be described by this
 -- structure:
 --
@@ -959,7 +958,7 @@ emitProducer a p =
           (dec, fnExp) <- emitKernel1 a (producerElem p)
           pure (ELetIn a dec (EGenerate a (producerShape p) fnExp))
 
--- | Recognise an expression as a scatter kernel (Rocq: @as_scatter@).
+-- | Recognise an expression as a scatter kernel.
 --
 -- Handles both @EScatter@ and @EPermute@. An @EPermute c d permFn srcArr@
 -- is equivalent to @EScatter c d (generate (shape_of srcArr) permFn) srcArr@,
@@ -979,7 +978,7 @@ asScatter a expr =
                          , skGuard = Nothing }
     _ -> Nothing
 
--- | Emit a scatter kernel back to concrete AST (Rocq: @emit_scatter@).
+-- | Emit a scatter kernel back to concrete AST.
 -- Produces either @EScatter@ or @EScatterGuarded@ depending on whether the
 -- kernel carries a guard; if the input came from @EPermute@ the equivalence
 -- @scatter c d (generate (shape arr) permFn) arr@ is preserved.
@@ -1045,9 +1044,7 @@ phaseToGenPhase (ScatterPhase idx vals mGuard) = do
 
 -- | Promote an 'EScatterChain' to 'EScatterGen' when every phase has all
 -- arrays in @EGenerate σ body@ form at a common per-phase shape.  Returns
--- the original chain if any phase fails to lift.  Mirrors the Rocq
--- @EScatterGen@ fusion target (see theory/Fusion/FuseStepAlg.v
--- @fuse_scatter_gen_match@ + @fuse_scatter_guarded_gen_match@).
+-- the original chain if any phase fails to lift.
 liftChainToGen :: (Eq a) => a -> Exp a -> Exp a -> [ScatterPhase a] -> Exp a
 liftChainToGen a c d phases =
   case (phases, traverse phaseToGenPhase phases) of
@@ -1055,8 +1052,7 @@ liftChainToGen a c d phases =
     (_, Just genPhases)  -> EScatterGen a c d genPhases
     _                    -> EScatterChain a c d phases
 
--- | Absorb an inner @EMap g@ on the values side into the combine function
--- (Rocq: @FuseScatterMap@, @scatter_combine_map_fun@).
+-- | Absorb an inner @EMap g@ on the values side into the combine function.
 --
 -- @scatter c d idx (map g xs)  =>  let c' x y = c (g x) y in scatter c' d idx xs@
 --
@@ -2063,10 +2059,8 @@ fuseScatter a c d idx vals =
 -- * Turn appended streams into unordered phases ('fuseScatterAppend').
 -- * Hoist @ELetIn@ from the values position to expose inner producers.
 -- * Hoist @ELetIn@ from the index position for the same reason.
--- * Absorb an @EMap g@ on values into the combine function
---   (Rocq: @FuseScatterMap@).
--- * Simplify a composite index producer to a single @generate@
---   (Rocq: @scatter_reindex@ / T4 scatter index-side).
+-- * Absorb an @EMap g@ on values into the combine function.
+-- * Simplify a composite index producer to a single @generate@.
 -- * When both index and values are @EMap@ over the same source array, convert
 --   to @EScatterGenerate@ so values are computed at scatter time instead of
 --   materializing an intermediate mapped array:
@@ -2074,8 +2068,6 @@ fuseScatter a c d idx vals =
 --       scatter c d (map t1 src) (map t2 src)
 --       => let valFn i = t2 (index i src)
 --          in scatter_generate c d (map t1 src) valFn
---
---   (Rocq: @scatter_fold_reindex@, @scatter_reindex@, PushUpdate.v / Scatter.v)
 fuseScatterKernel :: (Eq a) => a -> ScatterKernel a -> FusionM (Exp a)
 fuseScatterKernel a sk = do
   fused <- fuseScatterAppend a sk
@@ -2117,7 +2109,6 @@ fuseScatterKernelRules a sk =
           --
           -- All phases execute sequentially into one shared buffer initialised
           -- to d0, eliminating the intermediate array entirely.
-          -- (Rocq: FuseScatterChain)
           case skDefault sk of
             EScatterGen _ c' d0 genPhases | combinesMatch (skCombine sk) c', not (isAppend (skIndex sk)) ->
               -- Inner default is already a fused EScatterGen: unlift its phases,
@@ -2144,9 +2135,8 @@ fuseScatterKernelRules a sk =
               --          idxGen  = generate (shape_of src) idxFn
               --      in scatter_generate c d idxGen valFn
               --
-              -- This is more general than the strict Rocq scatter_reindex (which
-              -- requires t1 = t2); it fires whenever both arrays share the same
-              -- source, covering the common histogram/segmented-reduction pattern:
+              -- t1 and t2 may differ: the rule fires whenever both arrays share the
+              -- same source, covering the common histogram/segmented-reduction pattern:
               --   scatter (+) zeros (map bin arr) (map weight arr)
               -- Both the route array and the values array are now generated lazily,
               -- consistent with Cases 6b and 6c.

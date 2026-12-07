@@ -718,8 +718,7 @@ spec = do
     it "nested scatters with generate-form index/values fuse to EScatterGen" $ do
       -- Two nested scatters whose index/value arrays are both EGenerate at the
       -- same shape collapse first into an EScatterChain (chain fusion) and
-      -- then lift to EScatterGen (per-phase generator inlining).  Mirrors
-      -- Rocq's EScatterGen fusion target.
+      -- then lift to EScatterGen (per-phase generator inlining).
       expectFusionSensible
         ( "let r0 [i] = [i] in let v0 [i] = i + 100 in"
           <> " let r1 [i] = [7 - i] in let v1 [i] = i + 200 in"
@@ -846,7 +845,7 @@ spec = do
             hasGenerate fused `shouldBe` True
             hasScatter fused `shouldBe` True)
 
-    it "scatter_reindex with same source, same mapping (Rocq strict scatter_reindex pattern)" $ do
+    it "scatter_reindex with same source, same mapping" $ do
       -- scatter_reindex where both routing and values come from the same source.
       -- Since routing and values must have different types in a typed language,
       -- we use separate projections from a paired source to simulate this.

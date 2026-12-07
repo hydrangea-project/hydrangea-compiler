@@ -235,10 +235,9 @@ deriving instance (Eq a)   => Eq   (ScatterPhase a)
 deriving instance (Ord a)  => Ord  (ScatterPhase a)
 
 -- | A single phase of a fused scatter-gen chain (@EScatterGen@).
--- Mirrors the Rocq @EScatterGen@ per-phase tuple @(σ, k_i, k_v, k_g?)@: rather
--- than materializing index/values/guard as arrays, each phase iterates over
--- @sgpShape@ and inlines the generator bodies @sgpIndexFn@, @sgpValueFn@, and
--- optionally @sgpGuardFn@.  Each generator body is a function expression that
+-- Rather than materializing index/values/guard as arrays, each phase iterates
+-- over @sgpShape@ and inlines the generator bodies @sgpIndexFn@, @sgpValueFn@,
+-- and optionally @sgpGuardFn@.  Each generator body is a function expression that
 -- takes a single index argument of shape @sgpShape@.
 data ScatterGenPhase a = ScatterGenPhase
   { sgpShape   :: Exp a       -- ^ iteration shape σ
@@ -376,7 +375,7 @@ data Exp a
     EScatterChain a (Exp a) (Exp a) [ScatterPhase a]
   | -- | N-phase scatter chain where each phase's index/value/guard arrays are
     -- expressed as generator kernels rather than materialized arrays.
-    -- Mirrors Rocq @EScatterGen@: the scatter-side analog of
+    -- This is the scatter-side analog of
     -- @EReduceGenerate@, generalized to multiple phases (analog of
     -- @EScatterChain@).  Each phase iterates over its own shape σ and inlines
     -- @sgpIndexFn@, @sgpValueFn@, and optionally @sgpGuardFn@ directly into
