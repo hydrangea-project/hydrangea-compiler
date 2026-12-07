@@ -1,0 +1,52 @@
+(* Breadth-first search over a graph in compressed sparse row form.
+
+   The loop state is (parent, frontier), where the frontier is the list of
+   vertices reached in the last step.  Its length changes every step, so it
+   is a Dyn, opened with unpack.  Each step claims a parent for every
+   unvisited neighbour of the frontier, then filters the next frontier out
+   of the edges that won.
+
+   Prints each vertex's distance from the root, or -1 if it is unreachable. *)
+
+let n = 24
+let m = 36
+let root = 3
+
+(* Vertex v has v % 4 outgoing edges. *)
+let offsets = reify (generate [n + 1] (fn [v] => (v / 4) * 6 + ((v % 4) * (v % 4 - 1)) / 2))
+let cols = reify (generate [m] (fn [e] => (e * 5 + 1) % n))
+let maxdeg = 3
+
+let parent0 = generate [n] (fn [v] => if v = root then v else (-1))
+let front0 = filter_stable (generate [1] (fn [j] => true)) (generate [1] (fn [j] => root))
+
+let step st =
+  let p = fst st in
+  unpack [cnt] front = snd st in
+  let deg [j] =
+    let v = index [j] front in
+    index [v + 1] offsets - index [v] offsets in
+  let src [j, k] = index [j] front in
+  (* Slots past a row's degree are guarded off; the clamp keeps them in bounds. *)
+  let dst [j, k] =
+    let e = index [index [j] front] offsets + k in
+    index [if e < m then e else m - 1] cols in
+  let ok [j, k] = k < deg [j] in
+  let keep_first new_ old = if old = (-1) then new_ else old in
+  let p2 = scatter_guarded keep_first p
+             (generate [cnt, maxdeg] dst) (generate [cnt, maxdeg] src) (generate [cnt, maxdeg] ok) in
+  let won [j, k] = (k < deg [j]) & (index [dst [j, k]] p2 = src [j, k]) in
+  (p2, filter_stable (generate [cnt, maxdeg] won) (generate [cnt, maxdeg] dst))
+
+let frontier_empty st = unpack [cnt] front = snd st in cnt = 0
+
+let parent = fst (iterate_until n (parent0, front0) step frontier_empty)
+
+(* Count the hops to the root; parents may differ between runs, distances do not. *)
+let hops = iota n
+let main = generate [n] (fn [v] =>
+  if index [v] parent < 0 then -1
+  else snd (foldl (fn s i =>
+    let u = fst s in
+    let q = check_index [u] u parent in
+    if q = u then s else (q, snd s + 1)) (v, 0) hops))

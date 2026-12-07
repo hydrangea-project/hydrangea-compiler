@@ -828,6 +828,7 @@ spec = do
           , ("coo_to_csr_pipeline.hyd",        "COO canonicalization plus CSR conversion")
           , ("segmented_group_sum.hyd",        "grouped aggregation over explicit offsets")
           , ("graph_messages_csr.hyd",         "CSR-backed flat messages plus segmented reduction")
+          , ("bfs_frontier.hyd",               "breadth-first search with a filtered frontier")
           ]
     forM_ exampleFiles $ \(filename, description) ->
       it (filename ++ " - " ++ description) $ withCC $ do
