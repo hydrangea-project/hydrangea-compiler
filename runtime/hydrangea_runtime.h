@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <math.h>
+#include <sys/mman.h>
 
 #ifdef __cplusplus
 #include <atomic>
@@ -233,6 +234,9 @@ typedef struct {
     /* The elements are arrays (hyd_array_t*, NULL when unset), each holding
      * a reference of its own, released with the storage. */
     int nested;
+    /* Nonzero when data came from mmap (a large zeroed allocation): the
+     * mapping's length, for munmap. */
+    size_t mapped;
 #ifdef HYD_RC_CHECK
     size_t bytes;
     int rooted;
@@ -486,6 +490,7 @@ static hyd_array_t* hyd_array_alloc_bytes_uninit(hyd_tuple_t shape, size_t elem_
     storage->data = (unsigned char*)malloc((size_t)size * elem_size);
     storage->refcount = 1;
     storage->nested = 0;
+    storage->mapped = 0;
     hyd_array_t* arr = hyd_array_make_header(storage, shape, elem_size);
 #ifdef HYD_RC_CHECK
     storage->bytes = (size_t)size * elem_size;
@@ -494,10 +499,38 @@ static hyd_array_t* hyd_array_alloc_bytes_uninit(hyd_tuple_t shape, size_t elem_
     return arr;
 }
 
+/* Zeroed allocations at least this large are mapped straight from the OS:
+ * their pages are zero on demand, so a large buffer the program only partly
+ * writes costs only the pages it touches.  An
+ * allocator that recycles freed blocks would zero the whole block again. */
+#define HYD_MMAP_THRESHOLD ((size_t)64 << 20)
+/* _POSIX_C_SOURCE hides the anonymous-mapping flag; its value is fixed by
+ * each OS's ABI.  Elsewhere large allocations fall back to calloc. */
+#if defined(MAP_ANONYMOUS)
+#define HYD_MAP_ANON MAP_ANONYMOUS
+#elif defined(MAP_ANON)
+#define HYD_MAP_ANON MAP_ANON
+#elif defined(__APPLE__)
+#define HYD_MAP_ANON 0x1000
+#elif defined(__linux__)
+#define HYD_MAP_ANON 0x20
+#endif
+
 static hyd_array_t* hyd_array_alloc_bytes(hyd_tuple_t shape, size_t elem_size) {
     int64_t size = hyd_shape_size(shape);
+    size_t bytes = (size_t)size * elem_size;
     hyd_array_storage_t* storage = (hyd_array_storage_t*)malloc(sizeof(hyd_array_storage_t));
-    storage->data = (unsigned char*)calloc((size_t)size, elem_size);
+    storage->mapped = 0;
+#ifdef HYD_MAP_ANON
+    if (bytes >= HYD_MMAP_THRESHOLD) {
+        void* p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | HYD_MAP_ANON, -1, 0);
+        if (p != MAP_FAILED) {
+            storage->data = (unsigned char*)p;
+            storage->mapped = bytes;
+        }
+    }
+#endif
+    if (!storage->mapped) storage->data = (unsigned char*)calloc((size_t)size, elem_size);
     storage->refcount = 1;
     storage->nested = 0;
     hyd_array_t* arr = hyd_array_make_header(storage, shape, elem_size);
@@ -577,7 +610,8 @@ static void hyd_array_free(hyd_array_t* arr) {
             int64_t n = hyd_shape_size(arr->shape);
             for (int64_t i = 0; i < n; i++) hyd_array_free(elems[i]);
         }
-        free(arr->storage->data);
+        if (arr->storage->mapped) munmap(arr->storage->data, arr->storage->mapped);
+        else free(arr->storage->data);
         free(arr->storage);
     }
 #ifdef HYD_RC_CHECK
