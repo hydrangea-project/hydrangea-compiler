@@ -1793,6 +1793,18 @@ spec = describe "gather bounds checking" $ do
         ]
 
   describe "arrays of unknown length" $ do
+    let frontierLoop lim =
+          [ "let n = 20"
+          , "let next = generate [n] (fn [v] => (v * 11) % " <> lim <> ")"
+          , "let front0 = filter_stable (generate [n] (fn [v] => v = 3)) (generate [n] (fn [v] => v))"
+          , "let step st ="
+          , "  unpack [k] fr = snd st in"
+          , "  let seen = scatter (let w a b = a in w) (fst st) fr (generate [k] (fn [j] => 1)) in"
+          , "  (seen, filter_stable (generate [k, 2] (fn [j, c] => index [index [j] fr] seen = c))"
+          , "                       (generate [k, 2] (fn [j, c] => index [index [j] fr] next)))"
+          , "let main = fst (iterate 5 (fill [n] 0, front0) step)"
+          ]
+
     it "accepts reads below an unpacked length" $
       expectVerified
         [ "let main = unpack [k] xs = filter_stable (generate [9] (fn [i] => i % 2 = 0)) (generate [9] (fn [i] => i)) in"
@@ -1808,6 +1820,25 @@ spec = describe "gather bounds checking" $ do
       expectUnverified
         [ "let main = unpack [k] xs = filter_stable (generate [9] (fn [i] => i % 2 = 0)) (generate [9] (fn [i] => i)) in"
         , "  generate [9] (fn [j] => index [j] xs)" ]
+
+    it "carries a frontier's entries through a loop as indices" $
+      expectVerified (frontierLoop "n")
+
+    it "drops that invariant when a step does not keep it" $
+      expectUnverified (frontierLoop "(n + 1)")
+
+    it "checks a loop without the invariant when a step does not keep it" $
+      -- The entries leave [0, 20), but every read of them is guarded.
+      expectVerified
+        [ "let n = 20"
+        , "let next = generate [n] (fn [v] => v)"
+        , "let front0 = filter_stable (generate [n] (fn [v] => v = 3)) (generate [n] (fn [v] => v))"
+        , "let step st ="
+        , "  unpack [k] fr = snd st in"
+        , "  (fst st, filter_stable (generate [k] (fn [j] => check_index [index [j] fr] 0 next < 9))"
+        , "                         (generate [k] (fn [j] => index [j] fr + 7)))"
+        , "let main = snd (iterate 5 (fill [n] 0, front0) step)"
+        ]
 
     it "rejects using a Dyn as an array without unpacking it" $
       expectDecsError

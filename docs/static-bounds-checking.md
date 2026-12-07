@@ -31,6 +31,11 @@ Values the checker cannot compute exactly become unknowns: array contents read
 from a file, the results of reductions and scatters, loop state, and integers
 derived from floats. The same expression always gives the same unknown.
 
+An element kept by `filter_stable` or `filter_unordered` is known to have
+satisfied its guard. When a loop carries a filtered integer array next to an
+ordinary one, as in a graph traversal, the checker also tries to prove that the
+integers stay in bounds for the ordinary array's first dimension.
+
 ## Errors and notes
 
 If the solver finds a counterexample, the access is out of bounds for some

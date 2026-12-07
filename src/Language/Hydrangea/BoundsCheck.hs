@@ -39,14 +39,15 @@ module Language.Hydrangea.BoundsCheck
   , checkProgramBoundsWith
   ) where
 
-import Control.Monad (forM, forM_, unless, void, when, zipWithM)
+import Control.Applicative ((<|>))
+import Control.Monad (forM, forM_, unless, void, when, zipWithM, zipWithM_)
 import Control.Monad.Reader (ReaderT, asks, local, runReaderT)
 import Control.Monad.State.Strict (State, get, gets, modify', put, runState)
 import Data.ByteString.Lazy.Char8 (ByteString)
 import Data.ByteString.Lazy.Char8 qualified as BS
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
-import Data.List (intercalate, nub)
+import Data.List (intercalate, nub, partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe, isJust)
@@ -287,6 +288,8 @@ data Env = Env
   { envVars    :: Map Var V
   , envPath    :: [F]
   , envCollect :: Bool
+  , envDynIdx  :: Bool
+    -- ^ Assume the 'dynIdxInvariant' of loops, and record it as an obligation.
   }
 
 data VarInfo = VarInfo
@@ -1113,11 +1116,11 @@ eval expr = case expr of
         forallIdx (arrShape a) $ \ks -> void (apply acc (accessor ks))
         pure (VArr (Arr (arrShape a) (\ix -> noCollect (apply acc (accessor ix)))))
       Nothing -> VUnk <$> freshKey "stencil"
-  EIterate _ nE initE stepE -> do
+  EIterate r nE initE stepE -> do
     void (eval nE)
     s0 <- eval initE
     f <- eval stepE
-    iterateLoop s0 f
+    iterateLoop r s0 f
   EBoundLetIn r x bE rhsE body -> do
     t <- asInt =<< eval rhsE
     b <- asInt =<< eval bE
@@ -1343,19 +1346,30 @@ delin sh t = snd (foldr step (t, []) sh)
 
 -- | Evaluate a loop: the step function is checked against a state whose
 -- contents are unknown.  Array shapes are kept when the step preserves them,
--- and otherwise are unknown too.
-iterateLoop :: V -> V -> M V
-iterateLoop s0 f = do
+-- and otherwise are unknown too.  A @Dyn@ component has a new unknown length at
+-- every step, which does not affect the other components' shapes.
+--
+-- When the shapes are kept, the integers in a @Dyn@ component are assumed to
+-- index the state's first array ('dynIdxInvariant'): a graph frontier holds
+-- vertices.  This is a guessed loop invariant, so it is also an obligation on
+-- the initial state and on the state each step returns, and
+-- 'checkProgramBoundsWith' drops the guess if one of those does not hold.
+iterateLoop :: Range -> V -> V -> M V
+iterateLoop r s0 f = do
   saved <- get
-  h1 <- havoc True s0
+  guess <- asks envDynIdx
+  let bound = if guess then firstDim s0 else Nothing
+  h1 <- havoc True bound s0
   out <- apply f h1
   if sameShapes h1 out
-    then havoc True s0
+    then do
+      forM_ bound $ \d -> dynIdxInvariant r d s0 s0 >> dynIdxInvariant r d s0 out
+      havoc True bound s0
     else do
       put saved
-      h2 <- havoc False s0
+      h2 <- havoc False Nothing s0
       void (apply f h2)
-      havoc False s0
+      havoc False Nothing s0
   where
     sameShapes a b = case (a, b) of
       (VArr x, VArr y) -> arrShape x == arrShape y
@@ -1365,6 +1379,47 @@ iterateLoop s0 f = do
       (VArr _, _) -> False
       (_, VArr _) -> False
       _ -> True
+    firstDim v = case v of
+      VArr a | d : _ <- arrShape a -> Just d
+      VPair a b -> firstDim a <|> firstDim b
+      VVec vs -> foldr ((<|>) . firstDim) Nothing vs
+      VRec m -> foldr ((<|>) . firstDim) Nothing (M.elems m)
+      _ -> Nothing
+
+dynIdxWhat :: String
+dynIdxWhat = "loop keeps its dynamic array's entries in bounds"
+
+-- | The integers in the @Dyn@ components of a loop state lie in @[0, d)@.  The
+-- first state is the initial one, which says which components hold integers.
+dynIdxInvariant :: Range -> T -> V -> V -> M ()
+dynIdxInvariant r d s0 s = case (s0, s) of
+  (VDyn a0, VDyn a) -> do
+    ints <- holdsInts a0
+    when ints . forallIdx (arrShape a) $ \ks -> do
+      x <- asInt =<< noCollect (arrElem a ks)
+      oblige r dynIdxWhat (inBounds [x] [d])
+  (VDyn _, _) -> cannotCheck r dynIdxWhat
+  (VPair a0 b0, VPair a b) -> dynIdxInvariant r d a0 a >> dynIdxInvariant r d b0 b
+  (VVec xs, VVec ys) -> zipWithM_ (dynIdxInvariant r d) xs ys
+  (VRec xs, VRec ys) -> sequence_ (M.intersectionWith (dynIdxInvariant r d) xs ys)
+  _ | hasDyn s0 -> cannotCheck r dynIdxWhat
+    | otherwise -> pure ()
+  where
+    hasDyn v = case v of
+      VDyn _ -> True
+      VPair a b -> hasDyn a || hasDyn b
+      VVec vs -> any hasDyn vs
+      VRec m -> any hasDyn (M.elems m)
+      _ -> False
+
+-- | Are an array's elements known to be integers?
+holdsInts :: Arr -> M Bool
+holdsInts a = do
+  ks <- mapM (const (freshInt "probe" False)) (arrShape a)
+  x <- noCollect (arrElem a ks)
+  pure $ case x of
+    VI _ -> True
+    _ -> False
 
 -- | An unknown array dimension.
 freshDim :: String -> M T
@@ -1375,24 +1430,30 @@ freshDim name = do
     _ -> pure ()
   pure d
 
--- | Replace the contents of a loop state by unknown values.
-havoc :: Bool -> V -> M V
-havoc keepShapes v = case v of
+-- | Replace the contents of a loop state by unknown values.  With a bound, the
+-- integers in @Dyn@ components lie below it (see 'iterateLoop').
+havoc :: Bool -> Maybe T -> V -> M V
+havoc keepShapes dynBound v = case v of
   VI _ -> VI <$> freshInt "loop" False
   VB _ -> VB <$> freshBool "loop" False
   VF _ -> VF . FUn "loop" <$> freshKey "loop"
-  VVec vs -> VVec <$> mapM (havoc keepShapes) vs
-  VPair a b -> VPair <$> havoc keepShapes a <*> havoc keepShapes b
-  VRec m -> VRec <$> mapM (havoc keepShapes) m
+  VVec vs -> VVec <$> mapM (havoc keepShapes dynBound) vs
+  VPair a b -> VPair <$> havoc keepShapes dynBound a <*> havoc keepShapes dynBound b
+  VRec m -> VRec <$> mapM (havoc keepShapes dynBound) m
   VArr a -> do
     sh <-
       if keepShapes
         then pure (arrShape a)
         else mapM (const (freshDim "loop-dim")) (arrShape a)
     VArr <$> unknownElems "loop" sh
-  VDyn _ -> do
+  VDyn a -> do
     len <- freshDim "loop-length"
-    VDyn <$> unknownElems "loop" [len]
+    ints <- holdsInts a
+    case dynBound of
+      Just d | ints -> do
+        k <- freshKey "loop"
+        pure (VDyn (Arr [len] (\ix -> VI <$> witness (k ++ map AI ix) d)))
+      _ -> VDyn <$> unknownElems "loop" [len]
   VUnk _ -> VUnk <$> freshKey "loop"
   _ -> pure v
 
@@ -1483,8 +1544,15 @@ checkProgramBounds = checkProgramBoundsWith False
 -- otherwise functions are checked only where they are called.
 checkProgramBoundsWith :: Bool -> [Dec Range] -> IO [BoundsIssue]
 checkProgramBoundsWith entries decs = do
+  (guessHolds, issues) <- checkDecs entries True decs
+  if guessHolds then pure issues else snd <$> checkDecs entries False decs
+
+-- | Check the program, assuming the 'dynIdxInvariant' of its loops or not.  Also
+-- says whether every instance of the invariant was proved.
+checkDecs :: Bool -> Bool -> [Dec Range] -> IO (Bool, [BoundsIssue])
+checkDecs entries guess decs = do
   let st0 = St 0 IM.empty IM.empty M.empty M.empty []
-      env0 = Env M.empty [] True
+      env0 = Env M.empty [] True guess
       action = do
         env <- foldlM' bindDec M.empty decs
         when entries $
@@ -1495,9 +1563,12 @@ checkProgramBoundsWith entries decs = do
         VFun f
           | i < 16 -> f (VUnk [AS "input", AN i]) >>= applyInputs (i + 1)
         _ -> pure ()
-      obls = nub (reverse (stObls st))
-  results <- forM obls (solveObl st)
-  pure (concat results)
+      isGuess (Obl _ what _ _) = what == dynIdxWhat
+      (guesses, rest) = partition isGuess (nub (reverse (stObls st)))
+  guessResults <- mapM (solveObl st) guesses
+  if any (not . null) guessResults
+    then pure (False, [])
+    else (True,) . concat <$> mapM (solveObl st) rest
 
 solveObl :: St -> Obl -> IO [BoundsIssue]
 solveObl st (Obl r what path goal) = do
