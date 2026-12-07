@@ -721,7 +721,8 @@ bufferOrigins defEnv v =
 -- is sound.
 --
 -- A value carried round an @iterate@ reaches the next trip through the
--- assignment that ends the body (@cur = next@).  If @dest@ is allocated afresh
+-- assignment that ends the body (@cur = next@, one for each component of a
+-- split pair state).  If @dest@ is allocated afresh
 -- inside that body, before the loop, and nowhere else, then whatever the
 -- carried state holds was built in an earlier trip -- from an earlier
 -- allocation, a different buffer -- so the back edge links no input to the
@@ -741,8 +742,7 @@ perIterationDefEnv defEnv dest procStmts loopBody
           , lsRole spec == LoopIterate
           , any isAllocOfDest b
           , any (containsLoop loopBody) b ]
-  , SAssign cur (RAtom _) <- last iterBody
-  = M.adjust (filter (/= lastRhs iterBody)) cur defEnv
+  = foldr (\(cur, rhs) -> M.adjust (filter (/= rhs)) cur) defEnv (backEdges iterBody)
   | otherwise = defEnv
   where
     freshBuffer rhs = case rhs of
@@ -752,9 +752,11 @@ perIterationDefEnv defEnv dest procStmts loopBody
     isAllocOfDest st = case st of
       SAssign v rhs -> v == dest && freshBuffer rhs
       _ -> False
-    lastRhs b = case last b of
-      SAssign _ rhs -> rhs
-      _ -> RAtom AUnit
+    backEdges b = case reverse b of
+      SAssign cur rhs@(RAtom _) : rest -> (cur, rhs) : copies rest
+      _ -> []
+    copies (SAssign cur rhs@(RAtom (AVar _)) : rest) = (cur, rhs) : copies rest
+    copies _ = []
     containsLoop target st = case st of
       SLoop _ b -> b == target || any (containsLoop target) b
       SIf _ t e -> any (containsLoop target) (t ++ e)
@@ -796,7 +798,12 @@ factsPermitRMWScatterLoop arrayFacts defEnv typeEnv procStmts spec body = do
       perTripDefs = perIterationDefEnv defEnv dest procStmts body
       independent = not (any (atomDependsOnArray perTripDefs dest S.empty . AVar) (S.toList inputs))
       usage = collectLoopArrayUsage body
-      destOrigins = bufferOrigins defEnv dest
+      -- A destination defined once, by an allocation or an @own@, is that
+      -- buffer, whatever variables it is copied to afterwards.
+      destOrigins = case M.lookup dest defEnv of
+        Just [RArrayAlloc _] -> S.singleton (OLocal dest)
+        Just [RCall "hyd_array_own" _] -> S.singleton (OLocal dest)
+        _ -> bufferOrigins defEnv dest
       readsCannotAlias = and
         [ S.null (S.intersection ro destOrigins)
             && not (OUnknown `S.member` ro && any isCallOrigin (S.toList destOrigins))

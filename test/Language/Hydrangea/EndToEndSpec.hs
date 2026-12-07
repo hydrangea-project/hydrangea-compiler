@@ -1610,6 +1610,26 @@ spec = do
         , "let s = reduce (fn x y => x + y) 0 a0"
         ]
 
+    it "runs a scatter into one half of a pair state in parallel" $ do
+      decs <- either (fail . ("parse: " ++)) pure $ readDecs $ BS.pack $ unlines
+        [ "let main ="
+        , "  let start = (fill [5000] (-1), generate [5000] (fn [i] => i)) in"
+        , "  let claim new_ old = if old = (-1) then new_ else old in"
+        , "  fst (iterate 4 start (fn st =>"
+        , "    let q = snd st in"
+        , "    let p = scatter claim (fst st) (generate [5000] (fn [i] => (index [i] q * 7) % 5000)) q in"
+        , "    (p, generate [5000] (fn [i] => (index [i] p + index [i] q) % 5000))))"
+        ]
+      csrc <- compileToCOptParallelIO True decs
+      csrc `shouldSatisfy` isInfixOf "scatter-rmw-cas-int"
+
+    it "keeps serial a scatter whose routes come from the array it updates" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let mx a b = if a < b then b else a"
+        , "let step st = let p = scatter mx (fst st) (map (fn x => x % 600) (fst st)) (snd st) in (p, fst st)"
+        , "let r = fst (iterate 5 (generate [600] (fn [i] => (i * 7) % 600), generate [600] (fn [i] => i)) step)"
+        ]
+
   -- A scatter writes into hyd_array_own(target): the target itself when
   -- nothing else references its storage, a copy otherwise.  Each program
   -- below gives the target a second reference some other way.
