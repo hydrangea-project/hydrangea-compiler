@@ -100,3 +100,68 @@ let res = reduce_generate (+.) 0.0 [k] (fn [idx] => index [idx] vals)
                 index: (vector_expression
                   (identifier))
                 source: (identifier)))))))))
+
+================================================================================
+Loops, append, filters, and unpack
+================================================================================
+
+let regroup larger a b = if a < b then b else a
+let xs = iterate 3 (append a b) step
+let ys = iterate_until n xs step stop
+let d = filter_stable g ys
+let total = unpack [k] zs = filter_unordered g ys in k + size zs
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (declaration
+    name: (identifier)
+    parameter: (variable_pattern
+      name: (identifier))
+    parameter: (variable_pattern
+      name: (identifier))
+    value: (conditional_expression
+      condition: (binary_expression
+        left: (identifier)
+        right: (identifier))
+      consequence: (identifier)
+      alternative: (identifier)))
+  (declaration
+    name: (identifier)
+    value: (special_expression
+      (iterate_expression
+        count: (integer_literal)
+        initial: (parenthesized_expression
+          (special_expression
+            (append_expression
+              left: (identifier)
+              right: (identifier))))
+        step: (identifier))))
+  (declaration
+    name: (identifier)
+    value: (special_expression
+      (iterate_until_expression
+        count: (identifier)
+        initial: (identifier)
+        step: (identifier)
+        stop: (identifier))))
+  (declaration
+    name: (identifier)
+    value: (special_expression
+      (filter_expression
+        guard: (identifier)
+        source: (identifier))))
+  (declaration
+    name: (identifier)
+    value: (unpack_expression
+      length: (identifier)
+      name: (identifier)
+      value: (special_expression
+        (filter_expression
+          guard: (identifier)
+          source: (identifier)))
+      body: (binary_expression
+        left: (identifier)
+        right: (application_expression
+          function: (identifier)
+          argument: (identifier))))))

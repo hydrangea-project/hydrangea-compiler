@@ -96,6 +96,10 @@
       {
         "type": "unary_expression",
         "named": true
+      },
+      {
+        "type": "unpack_expression",
+        "named": true
       }
     ]
   },
@@ -218,6 +222,32 @@
         "named": true
       }
     ]
+  },
+  {
+    "type": "append_expression",
+    "named": true,
+    "fields": {
+      "left": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "right": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "application_expression",
@@ -857,6 +887,32 @@
     }
   },
   {
+    "type": "filter_expression",
+    "named": true,
+    "fields": {
+      "guard": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "source": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "first_class_operator",
     "named": true,
     "fields": {}
@@ -1084,6 +1140,88 @@
     "named": true,
     "fields": {
       "size": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "iterate_expression",
+    "named": true,
+    "fields": {
+      "count": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "initial": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "step": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "iterate_until_expression",
+    "named": true,
+    "fields": {
+      "count": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "initial": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "step": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "stop": {
         "multiple": false,
         "required": true,
         "types": [
@@ -2438,6 +2576,10 @@
       "required": true,
       "types": [
         {
+          "type": "append_expression",
+          "named": true
+        },
+        {
           "type": "check_index_expression",
           "named": true
         },
@@ -2451,6 +2593,10 @@
         },
         {
           "type": "fill_expression",
+          "named": true
+        },
+        {
+          "type": "filter_expression",
           "named": true
         },
         {
@@ -2483,6 +2629,14 @@
         },
         {
           "type": "iota_expression",
+          "named": true
+        },
+        {
+          "type": "iterate_expression",
+          "named": true
+        },
+        {
+          "type": "iterate_until_expression",
           "named": true
         },
         {
@@ -2777,6 +2931,52 @@
     "fields": {}
   },
   {
+    "type": "unpack_expression",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "length": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "variable_pattern",
     "named": true,
     "fields": {
@@ -3062,6 +3262,10 @@
     "named": false
   },
   {
+    "type": "append",
+    "named": false
+  },
+  {
     "type": "bool",
     "named": false
   },
@@ -3127,6 +3331,14 @@
   },
   {
     "type": "fill",
+    "named": false
+  },
+  {
+    "type": "filter_stable",
+    "named": false
+  },
+  {
+    "type": "filter_unordered",
     "named": false
   },
   {
@@ -3214,6 +3426,14 @@
     "named": false
   },
   {
+    "type": "iterate",
+    "named": false
+  },
+  {
+    "type": "iterate_until",
+    "named": false
+  },
+  {
     "type": "let",
     "named": false
   },
@@ -3255,6 +3475,10 @@
   },
   {
     "type": "reduce_generate",
+    "named": false
+  },
+  {
+    "type": "regroup",
     "named": false
   },
   {
@@ -3331,6 +3555,10 @@
   },
   {
     "type": "true",
+    "named": false
+  },
+  {
+    "type": "unpack",
     "named": false
   },
   {
