@@ -110,6 +110,7 @@ test-suite hydrangea-test
        , Language.Hydrangea.TileSpec
        , Language.Hydrangea.PolyhedralSpec
        , Language.Hydrangea.CodegenCSpec
+       , Language.Hydrangea.CodegenMSLSpec
        , Language.Hydrangea.VectorizeSpec
        , Language.Hydrangea.EndToEndSpec
        , Language.Hydrangea.DependenceSpec

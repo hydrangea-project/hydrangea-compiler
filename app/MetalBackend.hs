@@ -94,6 +94,7 @@ compileAndRunMetal artifacts keepMetal compileOnly =
           , "-fobjc-arc"
           , "-framework", "Metal"
           , "-framework", "Foundation"
+          , "-framework", "CoreGraphics"
           , "-Iruntime"
           , "-Ithird_party/simde"
           , "-I" ++ dir

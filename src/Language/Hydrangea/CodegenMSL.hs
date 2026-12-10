@@ -913,9 +913,10 @@ genMultiPhaseHarness _rp bodyNoRet phases retAtom typeEnv arrayElemTys retKinds 
       ++ [""]
       ++ glueDecls
       ++ concatMap emitGlue setupStmts
-      ++ concatMap uploadExternalInput externalInputs
+      ++ concatMap uploadExternalInput upfrontInputs
       ++ [""]
-      ++ fst (emitItems (0, Set.empty) (phaseStmts ++ postStmts))
+      ++ phaseLines
+      ++ concatMap genReadback resultReadback
       ++ printReturnLines
       ++ [ "    } // @autoreleasepool",
            "    return 0;",
@@ -950,6 +951,17 @@ genMultiPhaseHarness _rp bodyNoRet phases retAtom typeEnv arrayElemTys retKinds 
         v `notElem` phaseOutputs,
         v `Set.notMember` gpuAllocedArrays
       ]
+    -- An input the host computes between dispatches is uploaded right after the
+    -- statement that defines it; the others before the first dispatch.
+    lateInputs =
+      Set.fromList [v | CFG.SAssign v _ <- flattenAllStmts (phaseStmts ++ postStmts)]
+        `Set.intersection` Set.fromList externalInputs
+    upfrontInputs = [v | v <- externalInputs, v `Set.notMember` lateInputs]
+    (phaseLines, (_, readBack)) = emitItems (0, Set.empty) (phaseStmts ++ postStmts)
+    -- A returned GPU array no host statement has read yet.
+    resultReadback = case retAtom of
+      Just (AVar v) | v `elem` phaseOutputs, v `Set.notMember` readBack -> [v]
+      _ -> []
     -- Walk the phase region and trailing CPU work, threading (next phase index,
     -- arrays already read back). Emits host glue, host `if`/`else` around SIf
     -- guards, a dispatch per GPU loop (phases in pre-order), and — before any
@@ -980,7 +992,8 @@ genMultiPhaseHarness _rp bodyNoRet phases retAtom typeEnv arrayElemTys retKinds 
             newRb = [v | v <- phaseOutputs, v `Set.member` used, v `Set.notMember` rb]
             rb' = rb `Set.union` Set.fromList newRb
             (rs, st') = emitItems (n, rb') rest
-         in (concatMap genReadback newRb ++ emitGlue s ++ rs, st')
+            uploads = [v | CFG.SAssign v _ <- [s], v `Set.member` lateInputs]
+         in (concatMap genReadback newRb ++ emitGlue s ++ concatMap uploadExternalInput uploads ++ rs, st')
 
     -- The clamped stencil reuses scalar glue var names across boundary regions
     -- that were separate lexical scopes in the source. Flattened into one C
@@ -1103,11 +1116,13 @@ genMultiPhaseHarness _rp bodyNoRet phases retAtom typeEnv arrayElemTys retKinds 
       Just (AFloat f) -> ["    printf(\"%.17g\\n\", (double)" ++ show f ++ ");"]
       _ -> []
 
+    -- A host array stores float elements as 8-byte doubles (see genReadback).
     arrayPrint v eTy =
       let fmt = if eTy == "float" then "%.17g" else "%ld"
           cast = if eTy == "float" then "(double)" else "(long)"
+          hostTy = if eTy == "float" then "double" else eTy
           nm = sanitize v
-       in [ "    { " ++ eTy ++ "* _rp = (" ++ eTy ++ "*)" ++ nm ++ "->data; long _rn = hyd_shape_size(" ++ nm ++ "->shape);",
+       in [ "    { " ++ hostTy ++ "* _rp = (" ++ hostTy ++ "*)" ++ nm ++ "->data; long _rn = hyd_shape_size(" ++ nm ++ "->shape);",
             "      printf(\"[\"); for (long _pi = 0; _pi < _rn; _pi++) { if (_pi>0) printf(\", \"); printf(\"" ++ fmt ++ "\", " ++ cast ++ "_rp[_pi]); } printf(\"]\\n\"); }"
           ]
 
