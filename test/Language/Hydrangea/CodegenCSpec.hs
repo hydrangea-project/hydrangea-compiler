@@ -356,7 +356,7 @@ spec = describe "CodegenC" $ do
     c `shouldSatisfy` isInfixOf "for (int64_t i = 0; i < n; i++)"
 
   -- lsBounds are trip counts: a loop with a nonzero origin runs
-  -- [origin, origin + bound) on every emission path (buglog Issue 1).
+  -- [origin, origin + bound) on every emission path.
   it "emits [origin, origin+bound) for loops with nonzero origins" $ do
     let origin = IMul (IConst 2) (IVar "t")
         loopWith exec =

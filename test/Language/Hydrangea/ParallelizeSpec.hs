@@ -35,11 +35,10 @@ spec = describe "Parallelize" $ do
       _ -> expectationFailure "Expected a single parallelized map loop"
 
   it "uses procArrayFacts to parallelize conservative LoopMap bodies" $ do
-    -- After the read-read dependence fix, the fallback path no longer treats
-    -- two opaque reads from the same source array as blocking (reads never
-    -- create races).  Both the fallback path and the fact-guided path now
-    -- parallelize this loop; the difference is that the fact-guided path can
-    -- handle loops where the fallback would block on a true write hazard.
+    -- Two opaque reads from the same source array never race, so both the
+    -- fallback path and the fact-guided path parallelize this loop.  The
+    -- fact-guided path also handles loops where the fallback would block on a
+    -- write hazard.
     let loop =
           SLoop
             (LoopSpec ["i"] [IConst 8] Serial Nothing LoopMap [])

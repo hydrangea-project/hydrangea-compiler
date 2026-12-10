@@ -1229,7 +1229,7 @@ temporalSkewingSpec = describe "temporal skewing" $ do
         augmented = augmentWithTemporalDeps "iter_t" [iterateDep]
     case augmented of
       [rel] -> do
-        -- iter_t distance should now be +1, i distance still -1
+        -- The iter_t distance is +1 and the i distance stays -1.
         pdrDistance rel `shouldBe` Just [1, -1]
         -- First carryInfo entry should be iter_t: +1
         case pdrCarryInfo rel of
@@ -1237,7 +1237,7 @@ temporalSkewingSpec = describe "temporal skewing" $ do
             pciIter ci `shouldBe` "iter_t"
             pciStatus ci `shouldBe` PolyCarryDistance 1
           [] -> expectationFailure "expected non-empty carryInfo"
-        -- The LoopIterate band carry should now be forward
+        -- The LoopIterate band carry is forward.
         case pdrBandCarry rel of
           (bc : _) -> do
             pbcRole bc `shouldBe` LoopIterate
@@ -1466,7 +1466,7 @@ wavefrontSkewingSpec = describe "wavefront skewing" $ do
           _ -> expectationFailure "expected ScheduleLoopBand"
       other -> expectationFailure ("expected one scop, got: " <> show (length other))
 
-  -- buglog Issue 1: a band with lbSkew but stale (zero) lbOrigins must still
+  -- A band with lbSkew but stale (zero) lbOrigins must still
   -- reify with the skewed dimension starting at coeff*source, or the unskewed
   -- iterator goes out of range for source > 0.
   it "reifyScheduledScop derives skewed-dimension origins from lbSkew" $ do

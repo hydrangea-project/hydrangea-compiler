@@ -1,6 +1,6 @@
 # Hydrangea CLI reference
 
-This document keeps the operational detail that does not need to live on the project front page: build commands, backend notes, compiler flags, and extended examples.
+Build commands, backend notes, compiler flags, and extended examples.
 
 ## Building
 
@@ -39,7 +39,7 @@ nix build .#hydrangea-compiler
 nix run .#hydrangea-compiler -- examples/dot.hyd
 ```
 
-Inside `nix develop`, the shell exports `CC` to Nix-provided GCC so Hydrangea can successfully use `-fopenmp` when running generated parallel C code. This matters most on macOS, where the system clang usually does not provide working OpenMP support for this workflow.
+Inside `nix develop`, the shell sets `CC` to the Nix-provided GCC so that generated parallel C can be built with `-fopenmp`. This matters most on macOS, where the system clang does not support OpenMP.
 
 ### Dev container
 
@@ -49,7 +49,7 @@ When the workspace is opened in the dev container from VS Code, the container al
 
 ## Backends
 
-Hydrangea currently has two code generation targets.
+Hydrangea has two code generation targets.
 
 ### C backend
 
@@ -64,7 +64,7 @@ The C backend is the primary path. It produces C99 code with:
 
 The Metal backend generates MSL (Metal Shading Language) compute kernels and drives the Metal toolchain with `xcrun metal` and `xcrun metallib`.
 
-Current capabilities include:
+It supports:
 
 - Multi-kernel dispatch when a program lowers to several GPU-eligible procedures
 - Atomic scatter-add for `int` and `float`
@@ -73,11 +73,11 @@ Current capabilities include:
 - Inner serial loops and conditionals inside the kernel body
 - Export mode via `--export-metal-kernel=<name>` for embedding in larger applications
 
-Current limitations:
+Limitations:
 
 - No dynamic allocation inside kernels
 - No `RFlatToNd` or `RNdToFlat` inside kernel bodies
-- No 2-D or higher-dimensional index spaces in the current implementation
+- No 2-D or higher-dimensional index spaces
 - CPU-side OpenMP parallelization is skipped when using the Metal backend
 
 ## Command-line usage
@@ -96,6 +96,7 @@ If no file is provided, Hydrangea reads from stdin.
 | `--print-fused` | Print the fused AST after array-fusion optimization |
 | `--print-cfg` | Print the optimized control-flow graph |
 | `--print-cfg-raw` | Print the unoptimized control-flow graph |
+| `--print-polyhedral-scops` | Print the static control parts (SCoPs) the polyhedral pass finds |
 | `--emit-c` | Print generated C code to stdout |
 | `--output-c=<file>` | Write generated C code to a file |
 | `--output-h=<file>` | Write the generated export header to a file; requires `--export-kernel` |
@@ -108,12 +109,14 @@ If no file is provided, Hydrangea reads from stdin.
 
 | Flag | Description |
 |------|-------------|
-| `--main` | Keep only declarations reachable from the final top-level `main` binding; this is the default behavior and the flag remains for compatibility |
+| `--main` | Keep only declarations reachable from the final top-level `main` binding. This is the default, so the program's last binding must be named `main` |
 | `--all-top-level-procs` | Preserve every top-level declaration instead of pruning to `main` |
 | `--no-parallel` | Disable OpenMP-oriented parallelization and compile generated C without `-fopenmp` |
-| `--tiling` | Opt in to loop-tiling in the CFG optimization pipeline via the polyhedral tiler; without `--polyhedral` this keeps identity loop order, while `--polyhedral --tiling` tiles the synthesized schedule (default: off) |
+| `--tiling` | Tile loop nests in the CFG optimization pipeline, keeping their original loop order (default: off) |
+| `--polyhedral` | Reschedule loop nests with the polyhedral optimizer and tile the result, including temporal tiling of `iterate` stencils; implies `--tiling` |
 | `--explicit-vectorization` | Opt in to explicit SIMD lowering (`RVec*` IR / intrinsic-based C emission) on the C backend (default: off) |
 | `--no-solver-check` | Skip static bounds checking |
+| `--no-fusion` | Skip array fusion |
 | `--materialize` | Skip fusion and write every intermediate array to memory, as a baseline for measuring fusion |
 | `--no-guard-bounds` | Run guarded loops over their full bounds instead of only the iterations their guard admits |
 | `--simd-width=<n>` | Select the SIMD vector width used by the C backend (default: `4`) |
@@ -125,12 +128,15 @@ If no file is provided, Hydrangea reads from stdin.
 
 | Flag | Description |
 |------|-------------|
-| `--export-kernel=<name>` | Export a named zero-argument top-level kernel with a stable C ABI; currently supported only when emitting C with `--emit-c` or `--output-c` |
+| `--export-kernel=<name>` | Export a named zero-argument top-level kernel with a stable C ABI; requires `--emit-c` or `--output-c` |
 | `--cc=<compiler>` | Use a specific C compiler for generated code; otherwise the CLI uses `$CC` or falls back to `cc` |
-| `--benchmark=<name>` | Generate benchmark scaffolding for the named zero-argument top-level procedure and report timing statistics |
+| `--benchmark=<name>` | Generate benchmark scaffolding for the named zero-argument top-level procedure and report timing statistics; implies `--prune-dead-procs` |
 | `--bench-warmup=<n>` | Use `n` warmup iterations for `--benchmark` (default: `3`) |
 | `--bench-iters=<n>` | Use `n` timed measurement iterations for `--benchmark` (default: `10`) |
 | `--metal` | Use the Apple Metal backend instead of the default C backend |
+| `--export-metal-kernel=<name>` | With `--metal`, write the named kernel's Metal source and an Objective-C harness for embedding instead of running it; requires `--output-c=<file>` for the harness |
+| `--output-metal=<file>` | Where `--export-metal-kernel` writes the Metal source (default: the `--output-c` path with a `.metal` extension) |
+| `--no-multi-kernel` | With `--metal`, emit a single kernel instead of one per GPU-eligible procedure |
 
 Without `--interp`, the default mode type-checks, compiles, and runs the selected program. By default this uses the C backend; `--metal` switches to the Metal backend.
 
@@ -154,10 +160,11 @@ cabal run hydrangea-compiler -- \
   examples/mat_mul.hyd
 
 # Validate that a fused kernel has no remaining top-level dependencies
-cabal run hydrangea-compiler -- --kernel=dot examples/dot.hyd
+cabal run hydrangea-compiler -- --kernel=main examples/scatter_parallel_privatized.hyd
 
 # Export a kernel plus generated header for C/C++ embedding
 cabal run hydrangea-compiler -- \
+  --all-top-level-procs \
   --output-c=/tmp/scene.c \
   --output-h=/tmp/scene.h \
   --export-kernel=voxel_scene \
@@ -165,6 +172,7 @@ cabal run hydrangea-compiler -- \
 
 # Generate benchmark-enabled C for a zero-argument kernel
 cabal run hydrangea-compiler -- \
+  --all-top-level-procs \
   --emit-c \
   --benchmark=voxel_scene \
   --bench-warmup=5 \
@@ -187,15 +195,15 @@ cabal run hydrangea-compiler -- --no-parallel examples/mat_mul.hyd
 cabal run hydrangea-compiler -- --cc=gcc-15 examples/mat_mul.hyd
 
 # Run the Metal backend on macOS
-cabal run hydrangea-compiler -- --metal examples/dot.hyd
+cabal run hydrangea-compiler -- --metal examples/scatter_parallel_atomic.hyd
 
 # Select a specific Metal kernel and keep the generated sources
 cabal run hydrangea-compiler -- \
   --metal \
-  --metal-kernel=dot \
+  --metal-kernel=main \
   --keep-metal \
   --compile-only \
-  examples/dot.hyd
+  examples/scatter_parallel_atomic.hyd
 
 # Build the voxel PPM demo
 demo/voxel_ppm/build.sh
@@ -226,8 +234,8 @@ cabal test
 cabal test --test-show-details=always
 
 # Run a specific test module
-cabal test -- --pattern "LexerSpec"
+cabal test --test-options='--match Lexer'
 
 # Run a specific test by name
-cabal test -- --pattern "lexer tokenizes identifiers"
+cabal test --test-options='--match "tokenizes identifiers"'
 ```

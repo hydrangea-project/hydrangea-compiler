@@ -137,8 +137,7 @@ spec = do
                      ]
           stmts = [ SLoop (LoopSpec ["i"] [IConst 10] Serial Nothing LoopPlain []) loopBody ]
           result = loopInvariantCodeMotion stmts
-      -- y should be hoisted before the loop
-      -- For now, just verify it produces a valid result
+      -- Only checks that the pass produces a result, not where y ends up.
       length result `shouldSatisfy` (>= 1)
 
     it "does not hoist loop-dependent expressions" $ do
@@ -244,9 +243,8 @@ spec = do
                   , SReturn (AVar "y")
                   ]
           result = optimizeStmts stmts
-      -- After copy prop: y = 5, then DAE removes unused x
-      -- But note: y is assigned but immediately returned with same value
-      -- The result is minimal (either 1 or 2 statements is valid)
+      -- Copy propagation gives y = 5, and dead-assignment elimination removes
+      -- the unused x.  Either 1 or 2 statements is minimal.
       length result `shouldSatisfy` (<= 2)
 
     it "eliminates copy chains through fixpoint iteration" $ do

@@ -10,8 +10,8 @@
 --
 -- > let my_gather (idx, src) where elem idx <= dim src 0 = gather idx src
 --
--- The body is type-checked under the hypothesis, and call sites with pair
--- literals receive proof obligations.
+-- The bounds checker proves the precondition at every call, where the body
+-- is also checked against the actual arguments.
 module Language.Hydrangea.WherePrecondSpec (spec) where
 
 import Data.ByteString.Lazy.Char8 (ByteString)
@@ -89,8 +89,6 @@ spec = describe "where-clause refinement annotations" $ do
 
   describe "body hypothesis: gather-wrapper" $ do
 
-    -- The classic motivating example: the body's gather obligation should be
-    -- discharged under the where-clause hypothesis.
     it "verifies the body of my_gather under the where hypothesis" $ do
       expectDecsOk
         "let my_gather (idx, src) where elem idx <= dim src 0 = gather idx src"
@@ -192,12 +190,11 @@ spec = describe "where-clause refinement annotations" $ do
         )
         (const True)
 
-  -- Tests where sizes are symbolic (not known literal constants).
-  -- The where clause provides the relational hypothesis that the solver needs.
+  -- Sizes that are symbolic rather than literal constants.
   describe "symbolic size preconditions" $ do
 
-    -- The outer where clause (n <= dim arr 0) provides exactly the hypothesis
-    -- needed to discharge the inner where obligation for my_gather.
+    -- outer's precondition holds for its arguments, and so does inner's for
+    -- the arguments outer passes on.
     it "accepts a delegation chain: outer where enables inner where obligation" $ do
       expectDecsOk $ BS.unlines
         [ "let inner (idx, src) where elem idx <= dim src 0 = gather idx src"
@@ -215,9 +212,9 @@ spec = describe "where-clause refinement annotations" $ do
         )
         (const True)
 
-    -- When the same symbolic n is used as both the generate size and the iota
-    -- bound, the obligation n <= n is trivially dischargeable without a where
-    -- clause on the caller.
+    -- With the same n as the generate size and the iota bound, the
+    -- precondition is n <= n, which holds without a where clause on the
+    -- caller.
     it "discharges n <= n trivially when symbolic n is used for both sizes" $ do
       expectDecsOk $ BS.unlines
         [ "let safe_take (n, arr) where n <= dim arr 0 = gather (iota n) arr"
@@ -225,8 +222,8 @@ spec = describe "where-clause refinement annotations" $ do
         , "let main = fill_and_take 5"
         ]
 
-    -- The bound shorthand (0 <= n && n < dim arr 0) is strictly stronger than
-    -- plain <=, so it also discharges a <= obligation in a delegated call.
+    -- The bound shorthand (0 <= n && n < dim arr 0) is stronger than plain
+    -- <=, so it also implies the inner <= precondition.
     it "accepts delegation with bound shorthand implying the inner <= obligation" $ do
       expectDecsOk $ BS.unlines
         [ "let inner (idx, src) where elem idx <= dim src 0 = gather idx src"
@@ -244,15 +241,10 @@ spec = describe "where-clause refinement annotations" $ do
         )
         (const True)
 
-  -- A bare wrapper function (no where clause) cannot propagate component-level
-  -- bounds to its callers: the pair components' refinement variables are stripped
-  -- during unification, so the where-clause obligation inside the body becomes
-  -- ungrounded.  The workaround is to add a where clause to the wrapper too.
+  -- A wrapper with a where clause of its own: its precondition is checked at
+  -- its call, and the inner one where the wrapper calls my_gather.
   describe "indirect call: wrapper with its own where clause" $ do
 
-    -- The workaround: give the wrapper its own where clause that matches the
-    -- inner function's precondition.  Now the obligation is grounded at forward's
-    -- call site and the unsafe call is caught.
     it "catches unsafe call through a wrapper that has its own where clause" $ do
       expectDecsError
         ( BS.unlines
@@ -270,11 +262,6 @@ spec = describe "where-clause refinement annotations" $ do
         , "let main = forward (iota 5, generate [10] (let f [i] = i in f))"
         ]
 
-  -- A bare wrapper (no where clause on the wrapper itself) cannot ground the
-  -- obligation coming from the inner function's body.  The WhereHyp predicates
-  -- emitted inside the annotated function are NOT re-emitted at call sites, so
-  -- the obligation becomes ungrounded → a "could not verify" warning is issued
-  -- rather than a false-positive silent pass.
   describe "indirect call: bare wrapper without where clause" $ do
 
     it "rejects an unsafe call through a bare wrapper" $ do

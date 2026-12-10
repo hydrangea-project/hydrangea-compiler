@@ -11,7 +11,7 @@ demonstrating array fusion, SIMD vectorization, and parallelization.
 | N-body         | `nbody/`        | `generate`, `reduce_generate`, `sqrt`, scientific notation |
 | Mandelbrot     | `mandelbrot/`   | `generate`, `foldl`, `fill`, `float_of` |
 | SpMV (CSR)     | `spmv/`         | `generate`, `reduce_generate`, variable inner-loop bounds |
-| Matrix Multiply| `matmul/`       | `generate`, `reduce_generate` (existing) |
+| Matrix Multiply| `matmul/`       | `generate`, `reduce_generate` |
 | Weighted Histogram | `weighted_histogram/` | `generate`, `scatter`, `reduce` |
 | Guarded Weighted Histogram | `guarded_weighted_histogram/` | `generate`, `scatter_guarded`, `map`, `reduce` |
 | COO/CSR Build | `coo_csr_build/` | `sort_indices`, `gather`, `coo_sum_duplicates`, `csr_from_sorted_coo`, `reduce` |
@@ -208,9 +208,9 @@ Environment variables: `VOX_POINTS`, `VOX_NX`, `VOX_NY`, `VOX_NZ`, `VOX_KEEP_PER
 Higher-fanout voxel deposition benchmark. Each kept point contributes to all
 eight corners of its containing cell using floating-point trilinear weights, so
 the benchmark stresses guarded colliding scatter much harder than the single-cell
-voxel rasterization variant. For now this benchmark is compiled with
-`--no-solver-check` until refinement inference is improved for the fused
-contribution pipeline.
+voxel rasterization variant. Its grid extents come from the environment
+unchecked, and the bounds checker finds out-of-range routes for nonpositive
+extents, so this benchmark is compiled with `--no-solver-check`.
 
 Environment variables: `VSPLAT_POINTS`, `VSPLAT_NX`, `VSPLAT_NY`, `VSPLAT_NZ`, `VSPLAT_KEEP_PERIOD`
 
@@ -219,7 +219,7 @@ Three nested trilinear splat passes into the same voxel grid. The benchmark
 reuses the same filtered point stream but jitters each pass differently, so the
 source program contains a literal nested `scatter_guarded` chain that the fusion
 pass can collapse into one shared destination buffer. Like the single-pass
-variant, this currently uses `--no-solver-check`.
+variant, it is compiled with `--no-solver-check`.
 
 Environment variables: `VSCHAIN_POINTS`, `VSCHAIN_NX`, `VSCHAIN_NY`, `VSCHAIN_NZ`, `VSCHAIN_KEEP_PERIOD`
 
@@ -229,7 +229,6 @@ phase jitters the bin centre slightly, scales the phase weights differently, and
 keeps a different phase-shifted subset of samples, so the source program forms a
 literal nested `scatter_guarded` chain over dense colliding histogram updates.
 This gives a smaller integer-only counterpart to `voxel_trilinear_splat_chain`.
-Like the voxel-chain benchmarks, this currently uses `--no-solver-check`.
 
 Environment variables: `KDECHAIN_N`, `KDECHAIN_BINS`, `KDECHAIN_KEEP_PERIOD`
 
@@ -292,5 +291,5 @@ Environment variables: `JACOBI_WF_H`, `JACOBI_WF_W`, `JACOBI_WF_ITERS`
 --keep-c          # keep intermediate .c file
 --compile-only    # compile to binary but don't run
 --no-parallel     # disable OpenMP parallelization
---no-solver-check # skip refinement-solver discharge after type inference
+--no-solver-check # skip static bounds checking
 ```

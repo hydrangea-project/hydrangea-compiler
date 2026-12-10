@@ -6,8 +6,9 @@ code it can check.
 
 ## What the checker does
 
-The checker evaluates the program symbolically. Every top-level value is
-evaluated, and a function is checked where it is called, with the arguments it
+The checker evaluates the program symbolically. Every top-level value that
+`main` uses is evaluated (with `--all-top-level-procs`, every top-level value),
+and a function is checked where it is called, with the arguments it
 is called with: functions are inlined at their calls, so a helper needs no
 annotations for the checker to see through it.
 

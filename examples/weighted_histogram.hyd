@@ -3,9 +3,8 @@
 
    scatter (+) zeros (map binFn data) (map valueFn data)
 
-   Both index and value arrays derive from the same source `data`, which
-   triggers Case 6a scatter_reindex fusion: neither intermediate mapped
-   array is materialised.  Instead the scatter_generate loop computes
+   Both index and value arrays derive from the same source `data`, so
+   fusion materialises neither mapped array.  The scatter loop computes
      route[i] = data[i] mod 64          (bin index)
      value[i] = data[i] * data[i]       (contribution)
    directly, reading `data` once per element and routing on-the-fly.

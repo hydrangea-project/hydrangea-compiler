@@ -9,8 +9,8 @@
    2. Scatter particle mass into density grid (guarded for out-of-bounds)
 
    The per-particle bin-index array, mass array, and guard array are all maps
-   over the same particle-index source, triggering Case 6a scatter_reindex
-   fusion: none of the three intermediate arrays is materialised.  The scatter
+   over the same particle-index source, so scatter fusion materialises none
+   of the three intermediate arrays.  The scatter
    loop reads each particle's position once, computes the grid cell and
    boundary check on-the-fly, and accumulates directly into the density grid.
 
@@ -63,8 +63,8 @@ let pic_step state attractor_encoded =
        - cellFn:  grid cell index from particle position (row * grid_w + col)
        - massFn:  weight = 1.0  (unit mass per particle)
        - keepFn:  true iff particle lies within [0, grid_w) x [0, grid_h)
-     All three are maps over the same source, so Case 6a scatter_reindex
-     fires: no intermediate arrays materialised. *)
+     All three are maps over the same source, so fusion materialises none of
+     them. *)
   let particles = generate [num_particles] (let id [i] = i in id) in
 
   let cellFn p =

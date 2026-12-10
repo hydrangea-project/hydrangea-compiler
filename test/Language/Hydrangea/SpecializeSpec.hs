@@ -42,8 +42,8 @@ spec = describe "Language.Hydrangea.Specialize (monomorphization)" $ do
       , "let main = foldl (fn acc x => acc +. x) 0.0"
       , "             (id (generate [4] (fn [i] => float_of i)))"
       ]
-    -- The polymorphic 'id' is specialized to a single clone, and the original
-    -- (now fully specialized away) is dropped.
+    -- The polymorphic 'id' is specialized to a single clone, and the original,
+    -- which no call uses any more, is dropped.
     length (specClones names) `shouldBe` 1
     names `shouldNotContain` ["id"]
     names `shouldContain` ["main"]

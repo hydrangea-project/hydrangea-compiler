@@ -461,13 +461,12 @@ spec = do
         "let f [i,j] = i + j in let c x y = x + y in let p [i,j] = [i,j] in permute c (fill [2,3] 0) p (slice [[0,2], [0,3]] (generate [4,5] f))"
         (\fused -> do
             hasPermute fused `shouldBe` True
-            -- The slice is absorbed into the source generator by fusion;
-            -- permute now operates on a fresh generate with the sliced shape.
+            -- The slice is absorbed into the source generator by fusion, so
+            -- permute operates on a generate with the sliced shape.
             hasSlice fused `shouldBe` False)
 
-    -- This test uses a permute function that produces out-of-bounds indices.
-    -- The interpreter now gracefully handles this by using default values
-    -- for positions where no valid mapping exists.
+    -- The permute function produces out-of-bounds targets, which are dropped:
+    -- positions no source element reaches keep their default values.
     it "permute with swapped indices over sliced array (out-of-bounds handled gracefully)" $ do
       expectFusionSensible
         "let f [i,j] = i + j in let c x y = x + y in let p [i,j] = [j,i] in permute c (fill [2,3] 0) p (slice [[0,2], [0,3]] (generate [4,5] f))"
@@ -476,42 +475,38 @@ spec = do
             -- The slice is absorbed into the source generator by fusion.
             hasSlice fused `shouldBe` False)
 
-    -- Investigation: map over slice should fuse the slice into the map
-    -- Current behavior: slice is recognized as producer, should emit generate
+    -- The slice is a producer, so map over it fuses into a single generate.
     it "fuses map over slice of generate into single generate" $ do
       expectFusionSensible
         "let f x = x + 1 in let g [i,j] = i + j in map f (slice [[0,2], All] (generate [4,4] g))"
         (\fused -> do
-            -- Debug: print what we got
             let hasLet = anyExp (\case ELetIn {} -> True; _ -> False) fused
             let hasGen = hasGenerate fused
             let hasMap' = hasMap fused
             let hasSlice' = hasSlice fused
-            -- The key check: no slice should remain since it should be fused away
+            -- No slice remains: it is fused away.
             hasSlice' `shouldBe` False
-            -- We should get either direct generate or let-wrapped generate
+            -- Either a generate or a let-wrapped generate.
             (hasGen || hasLet) `shouldBe` True
             hasMap' `shouldBe` False)
 
-    -- Investigation: zipWith over two slices of generate
-    -- With shape normalization, both slices produce the same normalized shape expression
-    -- [2, 4], enabling zipWith fusion
+    -- With shape normalization both slices have the same shape expression
+    -- [2, 4], so zipWith fuses them.
     it "fuses zipWith over two slices of generate with shape normalization" $ do
       expectFusionSensible
         "let add x y = x + y in let g1 [i,j] = i in let g2 [i,j] = j in zipwith add (slice [[0,2], All] (generate [4,4] g1)) (slice [[0,2], All] (generate [4,4] g2))"
         (\fused -> do
-            -- After shape normalization, both slices have shape [2,4]
-            -- zipWith can now fuse them into a single generate
+            -- After shape normalization both slices have shape [2,4], so
+            -- zipWith fuses them into a single generate.
             hasZipWith fused `shouldBe` False
             hasSlice fused `shouldBe` False
             hasGenerate fused `shouldBe` True)
 
-    -- Investigation: zipWith with slice and fill - should this fuse?
     it "fuses zipWith with slice and fill" $ do
       expectFusionSensible
         "let add x y = x + y in let g [i,j] = i in zipwith add (slice [[0,2], All] (generate [4,4] g)) (fill [2,4] 0)"
         (\fused -> do
-            -- Expecting: fill + slice should become generate
+            -- The fill and the slice become one generate.
             hasZipWith fused `shouldBe` False
             hasFill fused `shouldBe` False
             hasGenerate fused `shouldBe` True)
@@ -526,8 +521,6 @@ spec = do
         (\fused -> do
             hasGather fused `shouldBe` False
             hasZipWith fused `shouldBe` False)
-
-  -- ---- Tests for new fusion rules (T1, T3, T4) ----
 
   describe "Fusion - temporal split law (iterate merge)" $ do
     it "merges directly-nested iterates with the same step, folding constant counts" $ do
@@ -571,10 +564,9 @@ spec = do
         "let init = generate [8] (let h [i] = i in h) in let step = (let s arr = map (let g x = x + 3 in g) (stencil (constant 0) (let k acc = acc (-1) + acc 1 in k) arr) in s) in iterate 2 init step"
         (\fused -> hasMapOfStencil fused `shouldBe` False)
 
-  describe "Fusion - fusePermute generalisation (T1)" $ do
+  describe "Fusion - fusePermute over producers" $ do
     it "fuses permute over generate (not just map)" $ do
-      -- Before T1, asProducer(generate) was blocked by isCompositeProducerExp guard.
-      -- After T1, the producer branch fires and emits a single generate.
+      -- The producer branch fires and emits a single generate.
       expectFusionSensible
         "let f [i] = i + 1 in let c x y = x + y in let p [i] = [i] in permute c (fill [3] 0) p (generate [3] f)"
         (\fused -> do
@@ -590,9 +582,9 @@ spec = do
         (\fused -> hasPermute fused `shouldBe` True)
 
     it "fuses permute over map-of-generate (multi-level producer)" $ do
-      -- Before T1: isCompositeProducerExp fired but the combine was incorrectly
-      -- modified (double-application bug).  After T1: producer branch emits the
-      -- simplified generate with the ORIGINAL combine — semantically correct.
+      -- The producer branch emits the simplified generate and leaves the
+      -- combine unchanged (applying the map in the combine as well would apply
+      -- it twice).
       expectFusionSensible
         "let f [i] = i in let g x = x + 1 in let c x y = x + y in let p [i] = [i] in permute c (fill [3] 0) p (map g (generate [3] f))"
         (\fused -> do
@@ -647,12 +639,13 @@ spec = do
             hasIndex fused `shouldBe` False
             hasZipWith fused `shouldBe` False)
 
-  describe "Fusion - ScatterKernel (T5-T9): scatter values-side" $ do
+  describe "Fusion - ScatterKernel: scatter values-side" $ do
     it "absorbs map-of-generate in scatter values into combine (via ELetIn hoisting)" $ do
       -- scatter c d idx (map f (generate sh g))
-      -- Step 1: fuseOnce compiles (map f (generate sh g)) -> let fused [i]=f(g(i)) in generate sh fused
-      -- Step 2: fuseScatterKernel ELetIn-hoists -> let fused ... in scatter c d idx (generate sh fused)
-      -- Semantics preserved; values-side no longer has a map.
+      -- fuseOnce turns (map f (generate sh g)) into
+      --   let fused [i] = f (g i) in generate sh fused
+      -- and fuseScatterKernel hoists the let out of the scatter, so the values
+      -- side has no map left.
       expectFusionSensible
         "let f x = x + 1 in let g [i] = i in let idxFn [i] = [i] in let c x y = x + y in scatter c (fill [3] 0) (generate [3] idxFn) (map f (generate [3] g))"
         (\fused -> hasMap fused `shouldBe` False)
@@ -696,10 +689,10 @@ spec = do
 
     it "scatter over map-of-generate fuses to EScatterGenerate via map absorption" $ do
       -- scatter c d idx (map g (generate sh f))
-      -- Step 1: fuseOnce turns (map g (generate sh f)) into ELetIn+EGenerate
-      -- Step 2: ELetIn hoisting in fuseScatterKernel (Rule 1)
-      -- Step 3: Rule 3 absorbs map g into combine (values = generate sh f)
-      -- Step 4: Rule 5 promotes to EScatterGenerate (no EScatter, no EMap left)
+      -- fuseOnce turns (map g (generate sh f)) into an ELetIn around an
+      -- EGenerate; fuseScatterKernel hoists the let from the values position,
+      -- and the generate values become an EScatterGenerate (no EScatter and no
+      -- EMap left).
       expectFusionSensible
         "let f [i] = i in let g x = x + 1 in let idxFn [i] = [i] in let c x y = x + y in scatter c (fill [3] 0) (generate [3] idxFn) (map g (generate [3] f))"
         (\fused -> do
@@ -783,10 +776,10 @@ spec = do
              <> " (append (generate [8] v0) (append (generate [3] v1) (generate [3] v0)))")
         doesNotFire
 
-  describe "Fusion - scatter_reindex (Rule 6: same-source index and values)" $ do
+  describe "Fusion - scatter_reindex (same-source index and values)" $ do
     it "scatter (map routing src) (map value src) fuses to EScatterGenerate" $ do
       -- Both index and values are mapped from the same source array.
-      -- Rule 6 detects the common source and converts to EScatterGenerate,
+      -- Fusion detects the common source and converts to EScatterGenerate,
       -- avoiding materialisation of the intermediate map-values array.
       -- arr = [0, 1, 2]; routeFn maps Int -> [Int] (1D index), valueFn maps Int -> Int.
       expectFusionSensible
@@ -850,7 +843,7 @@ spec = do
       -- Since routing and values must have different types in a typed language,
       -- we use separate projections from a paired source to simulate this.
       -- Route: map (\x -> [x]) src;  Value: map (\x -> x * 2) src.
-      -- Rule 6 fires because rawSrc is the same for both maps.
+      -- The reindex rule fires because rawSrc is the same for both maps.
       expectFusionSensible
         ( "let src = generate [3] (let f [i] = i in f) in"
           <> " let routeFn x = [x] in"
@@ -874,8 +867,8 @@ spec = do
         (\fused -> hasScatterGenerate fused `shouldBe` True)
 
     it "same-source maps: index side is also lazified (no intermediate EMap)" $ do
-      -- After the Case 6a improvement, the route array is generated lazily too,
-      -- so no EMap should survive in the fused output.
+      -- The route array is generated lazily too, so no EMap survives in the
+      -- fused output.
       expectFusionSensible
         ( "let arr = generate [3] (let f [i] = i in f) in"
           <> " let routeFn x = [x] in"
@@ -888,8 +881,9 @@ spec = do
             hasMap fused `shouldBe` False)
 
     it "does not fire when index and values come from different sources" $ do
-      -- Rule 6 should NOT fire when the two EMap expressions have different sources.
-      -- Rule 3 (map absorption) fires instead, producing EScatter (not EScatterGenerate).
+      -- The reindex rule does not fire when the two maps have different
+      -- sources.  The values map is absorbed into the combine instead, giving an
+      -- EScatter rather than an EScatterGenerate.
       expectFusionSensible
         ( "let idxArr = generate [3] (let f [i] = [i] in f) in"
           <> " let valArr = fill [3] 42 in"

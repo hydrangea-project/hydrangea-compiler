@@ -24,12 +24,10 @@ lowerFromSource src =
     Right decs -> pure $ lowerDecs decs
 
 spec :: Spec
-spec = describe "Lowering - Reduce regression" $ do
+spec = describe "Lowering - Reduce" $ do
   it "does not produce self-referential temporaries when inlining reductions" $ do
-    -- This source defines a simple binary add and reduces a generated array.
-    -- Regression previously produced declarations like `t28 = (t28 + elem)`
-    -- where a variable was initialized using itself. We assert no statement
-    -- is the first appearance of a variable while its RHS refers to itself.
+    -- No variable may be initialized from itself (`t28 = (t28 + elem)`): no
+    -- statement is the first appearance of a variable whose RHS refers to it.
     let src = BS.pack "let sum = let add x y = x + y in reduce add 0 (fill [3] 1)"
     Program procs <- lowerFromSource src
     procs `shouldSatisfy` (not . null)

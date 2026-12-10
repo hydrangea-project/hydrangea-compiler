@@ -270,8 +270,6 @@ normalizeFloatTokens s@(c : rest)
 spec :: Spec
 spec = do
 
-  -- ---- Original tests (kept as-is) ----------------------------------------
-
   describe "End-to-end C compile+run" $ do
 
     it "compiles and runs simple.hyd and matches the interpreter" $ withCC $ do
@@ -374,10 +372,9 @@ spec = do
           , "let result = iterate 3 init step"
           ])
 
-    -- Regression: with more time steps than the wavefront stage width (4),
-    -- the serial skewed fallback runs multiple time tiles; the skew guard
-    -- used absolute time against a tile-relative frontier range, losing all
-    -- interior writes after the first tile.
+    -- With more time steps than the wavefront stage width (4), the serial
+    -- skewed fallback runs several time tiles, so its skew guard must compare
+    -- tile-relative time against the tile-relative frontier range.
     it "compiles and runs polyhedral 1D iterate stencil across multiple time tiles and matches the interpreter" $ withCC $
       checkInlineSrcWithOptions
         defaultInferOptions
@@ -546,13 +543,13 @@ spec = do
         , "let r = iterate 3 (generate [8] (fn [i] => i * i)) step"
         ]
 
-    it "compiles a 1D index through a function parameter (Issue 3 fix)" $ withCC $
+    it "compiles a 1D index through a function parameter" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let f arr = index [0] arr + index [1] arr"
         , "let main = 0"
         ]
 
-    it "compiles a function calling map with an array parameter (Issue 4 fix)" $ withCC $
+    it "compiles a function calling map with an array parameter" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let inc x = x + 1"
         , "let step arr = map inc arr"
@@ -563,13 +560,13 @@ spec = do
 
     -- The stencil sums (no division) so interpreter and compiled float
     -- results are bit-identical and the printed outputs compare exactly.
-    it "compiles an iterate in expression position (Issue 5 fix)" $ withCC $
+    it "compiles an iterate in expression position" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let result = index [2] (iterate 3 (generate [5] (fn [i] => float_of i)) (fn arr => stencil clamp (fn acc => acc (-1) +. acc 0 +. acc 1) arr))"
         , "let main = 0"
         ]
 
-    it "compiles a multi-use fn-valued step dec (Issue 5 fix)" $ withCC $
+    it "compiles a multi-use fn-valued step dec" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let step = fn arr => stencil clamp (fn acc => acc (-1) +. acc 0 +. acc 1) arr"
         , "let a = iterate 2 (generate [5] (fn [i] => float_of i)) step"
@@ -578,7 +575,7 @@ spec = do
         , "let main = 0"
         ]
 
-    it "merges nested inline iterates and matches the interpreter (Issue 5 fix)" $ withCC $
+    it "merges nested inline iterates and matches the interpreter" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let step = fn arr => stencil clamp (fn acc => acc (-1) +. acc 0 +. acc 1) arr"
         , "let result = iterate 3 (iterate 2 (generate [5] (fn [i] => float_of i)) step) step"
@@ -835,7 +832,7 @@ spec = do
         src <- BS.readFile ("examples/" ++ filename)
         checkInlineSrc src
 
-  -- ---- Iterate temporal laws (proposal-temporal-tiling.md) -----------------
+  -- ---- Iterate temporal laws ----------------------------------------------
 
   describe "iterate temporal laws" $ do
 
@@ -856,7 +853,7 @@ spec = do
 
     -- Shares one init array between an iterate and two halo tiles; guards
     -- against the iterate ping-pong clobbering/freeing shared init buffers
-    -- (buglog Issue 7) and exercises materialized slice lowering (Issue 6).
+    -- and exercises materialized slice lowering.
     it "halo decomposition: split + halo + trim + append equals whole-array iterate" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let init = generate [16] (let f [i] = float_of ((i * i) + 8) *. 0.25 in f)"
@@ -1289,10 +1286,9 @@ spec = do
         , "  fs +. (float_of is)"
         ]
 
-  -- Printing compound results whose components are arrays.  Previously the
-  -- generated 'hyd_print_pair' _Generic macro could not print a pair whose
-  -- fields are 'hyd_array_t*' (e.g. a pair of reduce results, each a 0-D array),
-  -- causing a C compile error.  Pairs are now printed recursively per component.
+  -- Printing compound results whose components are arrays (a pair of reduce
+  -- results, say, each a 0-D array).  Pairs are printed component by
+  -- component.
   describe "printing pairs/tuples containing arrays" $ do
 
     it "prints a pair of 0-D arrays (reduce results)" $ withCC $
@@ -1320,9 +1316,8 @@ spec = do
 
   -- Vectorization correctness: a float reduction whose element is computed from
   -- the loop index (a fused 'generate') must not splat the per-lane value.
-  -- Regression test for the explicit width-4 vector path, which previously
-  -- broadcast a single lane's value across all lanes (e.g. summing 0..7 to 16
-  -- instead of 28).
+  -- On the explicit width-4 vector path, broadcasting one lane's value across
+  -- all lanes would sum 0..7 to 16 instead of 28.
   describe "vectorized float reductions over fused generators" $ do
 
     it "reduces a fused float generator (sum 0..7 = 28)" $ withCC $

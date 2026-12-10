@@ -78,7 +78,7 @@ The scatter atomically adds each particle's mass into its target cell, building 
 
 ## What fusion does
 
-The three arguments to `scatter_guarded` — bin indices, weights, and guards — are each a `map` applied to the same source array (`particles`, a simple index range).  The Hydrangea compiler identifies this pattern as **Case 6a scatter_reindex** and fuses all three maps into the scatter loop body.
+The three arguments to `scatter_guarded` — bin indices, weights, and guards — are each a `map` applied to the same source array (`particles`, a simple index range).  The compiler recognizes this pattern (scatter reindexing) and fuses all three maps into the scatter loop body.
 
 **Without fusion**, the compiler would allocate and fill three temporary arrays of length 400 before the scatter:
 

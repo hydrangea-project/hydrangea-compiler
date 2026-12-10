@@ -15,13 +15,15 @@ The central idea is aggressive *array fusion*: chains of combinators like `map`,
 
 ### Producer fusion — dot product
 
-A dot product written with combinators looks like this:
+A dot product of two vectors written with combinators looks like this:
 
 ```hydrangea
-let dot xs ys = reduce (+) 0.0 (zipwith (*) xs ys)
+let xs = read_array_float [1000000] "xs.csv"
+let ys = read_array_float [1000000] "ys.csv"
+let dot = reduce (+.) 0.0 (zipwith (*.) xs ys)
 ```
 
-The `zipwith` is a *producer* whose only consumer is the `reduce`. Fusion eliminates the intermediate product array entirely, giving a single accumulation loop. With OpenMP enabled the compiler emits a parallel reduction:
+The `zipwith` is a *producer* whose only consumer is the `reduce`. Fusion eliminates the intermediate product array entirely, giving a single accumulation loop. With OpenMP enabled the compiler emits a parallel, vectorized reduction:
 
 ```c
 double acc = 0.0;
@@ -85,7 +87,7 @@ For stencil-shaped kernels the compiler can tile and parallelize the loop nest u
 let laplacian img =
   stencil clamp
     (fn acc =>
-      acc (-1) 0 + acc 1 0 + acc 0 (-1) + acc 0 1 - (4.0 * acc 0 0))
+      acc (-1) 0 +. acc 1 0 +. acc 0 (-1) +. acc 0 1 -. (4.0 *. acc 0 0))
     img
 ```
 

@@ -41,7 +41,7 @@ Metal backend on macOS:
 bash demo/ray_ppm/metal_build.sh
 ```
 
-The Metal build reuses the offline PPM harness and bootstraps a hidden SDL video context before initializing Metal, matching the working SDL-backed Metal demo more closely.
+The Metal build reuses the offline PPM harness and creates a hidden SDL video context before initializing Metal, as the SDL Metal demo does.
 
 ## Structure
 
@@ -51,4 +51,4 @@ The Metal build reuses the offline PPM harness and bootstraps a hidden SDL video
 
 ## Notes
 
-This demo keeps the Hydrangea side grayscale, then performs final color grading in `main.cpp`. That matches the existing demo style while making it easy to tune the final look without changing the traced lighting kernel.
+The Hydrangea kernel computes grayscale luminance, and `main.cpp` does the final color grading, so the look can be tuned without changing the traced lighting kernel.

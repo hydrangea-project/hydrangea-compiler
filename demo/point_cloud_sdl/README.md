@@ -72,7 +72,7 @@ bash demo/point_cloud_sdl/build.sh
 
 Requires SDL2, `curl`, Python, and a C++17 compiler. The build script auto-detects `sdl2-config`; set `DEMO_CC` / `DEMO_CXX` to override compiler selection.
 
-On first build, the script downloads `bunny.tar.gz` from the Stanford Computer Graphics Laboratory, extracts `bun_zipper_res2.ply`, normalizes the vertex positions, and writes `demo/point_cloud_sdl/out/bunny_points.csv`. The executable now switches to its own directory on startup, so it can find that CSV even when launched outside the repo root.
+On first build, the script downloads `bunny.tar.gz` from the Stanford Computer Graphics Laboratory, extracts `bun_zipper_res2.ply`, normalizes the vertex positions, and writes `demo/point_cloud_sdl/out/bunny_points.csv`. The executable switches to its own directory on startup, so it finds that CSV even when launched outside the repo root.
 
 ## Source and license note
 

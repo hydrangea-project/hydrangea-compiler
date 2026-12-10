@@ -28,3 +28,5 @@ let dot2 = add (add (mul (index [0] row1flat) (index [0] col0flat))
 let dot3 = add (add (mul (index [0] row1flat) (index [0] col1flat))
                      (mul (index [1] row1flat) (index [1] col1flat)))
                 (mul (index [2] row1flat) (index [2] col1flat))
+
+let main = ((dot0, dot1), (dot2, dot3))

@@ -223,13 +223,9 @@ spec = do
           csrc `shouldNotSatisfy` isInfixOf "#error"
           csrc `shouldSatisfy` containsAll ["((hyd_pair_ii_t*)(void*)", ".snd"]
 
-    -- Regression test for the procReturnKinds / retKindOf bug where a
-    -- function returning (snd param, fresh_array) got a wrong return-type
-    -- declaration (hyd_pair_ia_t) that disagreed with the body
-    -- (hyd_pair_aa_t).  Root cause: retKindOf used
-    -- (procTypeEnv `Map.union` recoveredTypeEnv), which let a stale
-    -- lowering-time CEInt tag for the projected pair element override the
-    -- correct CEArray type recovered by the fixpoint.
+    -- A function returning (snd param, fresh_array) returns a pair of arrays.
+    -- The type recovered by the CFGTyping fixpoint must take precedence over
+    -- a lowering-time CEInt tag for the projected pair element.
     it "function returning (snd-of-pair-param, fresh-array) has hyd_pair_aa_t return type" $ do
       -- Use float arithmetic to anchor element types so inference can determine
       -- that uv : (float[n,m], float[n,m]).
@@ -246,23 +242,19 @@ spec = do
         Left err -> expectationFailure $ "Parse error: " ++ err
         Right ds -> do
           csrc <- compileToCOptIO False ds
-          -- Return type must be hyd_pair_aa_t, not hyd_pair_ia_t.
-          -- Before the fix, procReturnKinds would incorrectly classify the
-          -- return as (CEInt, CEArray) because procTypeEnv was left-biased
-          -- over the type recovery fixpoint result.
+          -- The return type is hyd_pair_aa_t, not hyd_pair_ia_t.
           csrc `shouldSatisfy`    isInfixOf "hyd_pair_aa_t step"
           csrc `shouldNotSatisfy` isInfixOf "hyd_pair_ia_t step"
 
   -- -------------------------------------------------------------------------
-  -- Regression: no CTInt64 fallback in elemTypeOfAtom / EScan registration
+  -- No CTInt64 fallback for atoms of unknown type
   -- -------------------------------------------------------------------------
-  describe "no CTInt64 fallback regression" $ do
+  describe "no CTInt64 fallback" $ do
 
     it "EPair with array param does not back-propagate CTInt64 and block array type recovery" $ do
-      -- Old code: elemTypeOfAtom on an unregistered AVar returned CEInt, causing
-      -- registerCType pair (CTPair CTInt64 CTDouble).  CFGTyping back-propagated
-      -- CTInt64 to the array param, and bindVarType had no CTInt64→CTArray upgrade
-      -- case, leaving the param declared as int64_t instead of hyd_array_t*.
+      -- A pair registered as (CTInt64, CTDouble) would back-propagate CTInt64 to
+      -- the array parameter, which would then be declared int64_t instead of
+      -- hyd_array_t*.
       let src = "let f arr = (arr, index [0] arr +. 0.0)"
       case readDecs (BS.pack src) of
         Left err -> expectationFailure $ "Parse error: " ++ err
@@ -272,11 +264,9 @@ spec = do
           csrc `shouldNotSatisfy` isInfixOf "hyd_pair_if_t f"
 
     it "scan with unknown-type init param does not register CTUnknown (would crash codegen)" $ do
-      -- Old code: ctypeOfAtom on a param atom returned CTUnknown, then
-      -- registerCType acc CTUnknown was called unconditionally.  CFGTyping could
-      -- not upgrade CTUnknown→CTDouble, leaving outArr typed CTArray CTUnknown.
-      -- genArrayAllocExpr then called cTypeName CTUnknown → compiler error.
-      -- New code: CTUnknown registration is skipped; CFGTyping recovers the type.
+      -- The accumulator's type is unknown at lowering, so it is not registered
+      -- and CFGTyping recovers it.  Registering CTUnknown would leave the
+      -- output array's element type unknown, which codegen cannot allocate.
       let src = unlines
             [ "let scan_prefix init arr = scan (fn acc x => acc +. x) init arr"
             , "let dummy = 0"

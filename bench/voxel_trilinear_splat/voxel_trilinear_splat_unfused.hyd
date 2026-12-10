@@ -7,8 +7,8 @@
    Use alongside voxel_trilinear_splat.hyd to measure the performance impact of
    push-style scatter fusion over a richer 3D trilinear kernel.
 
-   This benchmark requires `--no-solver-check` for the same reason as the fused
-   version (refinement solver cannot yet infer the necessary bounds facts).
+   Like the fused version, this benchmark is compiled with `--no-solver-check`:
+   its environment-supplied grid extents are not checked.
 
    Environment variables:
      VSPLAT_POINTS       -- number of source points

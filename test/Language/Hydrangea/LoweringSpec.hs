@@ -297,13 +297,12 @@ spec = do
         "let r = scatter (+) (fill [3] 0) (generate [3] (let f [i] = i in f)) (generate [3] (let g [i] = i + 1 in g))"
       let Program procs = prog
       let Proc { procBody = stmts } = head procs
-      -- After fixing: the scatter loop body must contain an RArrayLoad to read
-      -- the current accumulator before applying combine.
+      -- The scatter loop body reads the current accumulator (an RArrayLoad)
+      -- before applying the combine.
       anyArrayLoad stmts `shouldBe` True
 
     it "scatter returns the output array (not a shape struct)" $ do
-      -- Verify the lowered scatter proc ends with SReturn of an array atom.
-      -- (Previously it erroneously returned 'AVar shp' which is a shape struct.)
+      -- The lowered scatter proc returns the array, not its shape.
       prog <- lowerFromSource
         "let r = scatter (+) (fill [2] 0) (generate [2] (let f [i] = i in f)) (fill [2] 1)"
       let Program procs = prog

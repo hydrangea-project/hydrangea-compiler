@@ -114,10 +114,10 @@ wavefrontKernelToPlan kernel =
     , wfpStageExec = wfkStageExec kernel
     }
 
--- | First diamond-plan matcher: single spatial-axis stencil iterates whose
--- tiled execution is already carried by the current frontier executor.  This
--- records the richer temporal geometry now, while the next implementation step
--- will split the spatial domain into multiple adjacent diamonds.
+-- | Diamond plan for an iterate stencil over a single spatial axis, whose
+-- tiled execution is carried by the frontier executor.  It records the
+-- temporal geometry; the spatial domain is not split into several adjacent
+-- diamonds.
 diamondPlanFromKernel :: ScheduledScop -> WavefrontKernel -> Maybe DiamondPlan
 diamondPlanFromKernel scheduled kernel = do
   [_] <- pure (lsIters (wfkInnerSpec kernel))
@@ -2501,8 +2501,8 @@ applyBandSkewToStripMine band plans =
 -- | Ensure a band's per-dimension origins reflect its skews: a skewed
 -- dimension iterates over @[coeff*source, coeff*source + bound)@, so its
 -- origin must be @coeff*source@ regardless of whether the producer kept
--- 'lbOrigins' in sync with 'lbSkew' (buglog Issue 1: within-band skew was
--- reified with zero origins, leaving the unskewed iterator out of range).
+-- 'lbOrigins' in sync with 'lbSkew' (zero origins would leave the unskewed
+-- iterator out of range).
 -- Idempotent for producers that already set matching origins.
 bandWithSkewOrigins :: LoopBand -> LoopBand
 bandWithSkewOrigins band

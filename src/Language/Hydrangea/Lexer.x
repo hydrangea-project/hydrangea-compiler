@@ -22,7 +22,6 @@ import Data.ByteString.Lazy.Char8 (ByteString)
 import qualified Data.ByteString.Lazy.Char8 as BS
 }
 
--- In the middle, we insert our definitions for the lexer, which will generate the lexemes for our grammar.
 %wrapper "monadUserState-bytestring"
 
 $digit = [0-9]
@@ -198,7 +197,6 @@ tokens :-
 
 
 {
--- At the bottom, we may insert more Haskell definitions, such as data structures, auxiliary functions, etc.
 data AlexUserState = AlexUserState
   { nestLevel :: Int
   , stringStart :: AlexPosn

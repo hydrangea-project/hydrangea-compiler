@@ -1279,7 +1279,7 @@ fuseDec dec =
 fuseDecs :: (Eq a) => [Dec a] -> [Dec a]
 fuseDecs decs =
   -- Pre-pass: inline single-use intermediate scatter array declarations before
-  -- any fusion runs.  This lets the scatter chain rule (Rule 3) see nested
+  -- any fusion runs.  This lets the scatter chain rule see nested
   -- scatter expressions directly in the default position of an outer scatter,
   -- rather than a variable that will only be resolved after the first fusion
   -- pass has already converted the inner scatter to scatter_generate.
@@ -2021,8 +2021,8 @@ fusePermute :: (Eq a) => a -> Exp a -> Exp a -> Exp a -> Exp a -> FusionM (Exp a
 fusePermute a c d p arr =
   case arr of
     -- Hoist let-bindings out of the source-array position so that subsequent
-    -- iterations can see through to the underlying producer (mirrors the
-    -- ELetIn-hoisting rule added to fuseIndex / fuseMap).
+    -- iterations can see through to the underlying producer (as fuseIndex
+    -- and fuseMap do).
     ELetIn _ dec body | isArrayExp body ->
       let bound = decBoundVars dec
           fv = freeVarsExp c `S.union` freeVarsExp d `S.union` freeVarsExp p
@@ -2059,15 +2059,20 @@ fuseScatter a c d idx vals =
 -- * Turn appended streams into unordered phases ('fuseScatterAppend').
 -- * Hoist @ELetIn@ from the values position to expose inner producers.
 -- * Hoist @ELetIn@ from the index position for the same reason.
--- * Absorb an @EMap g@ on values into the combine function.
--- * Simplify a composite index producer to a single @generate@.
--- * When both index and values are @EMap@ over the same source array, convert
---   to @EScatterGenerate@ so values are computed at scatter time instead of
---   materializing an intermediate mapped array:
+-- * Scatter chain: when the defaults are a scatter with the same combine,
+--   fold both into one @EScatterChain@.
+-- * Scatter reindex: when both index and values are @EMap@ over the same
+--   source array, convert to @EScatterGenerate@ so values are computed at
+--   scatter time instead of materializing an intermediate mapped array:
 --
 --       scatter c d (map t1 src) (map t2 src)
 --       => let valFn i = t2 (index i src)
 --          in scatter_generate c d (map t1 src) valFn
+--
+-- * Absorb an @EMap g@ on values into the combine function.
+-- * Simplify a composite index producer to a single @generate@.
+-- * When the values are a @generate@, emit @EScatterGenerate@ so the values
+--   array is never materialised.
 fuseScatterKernel :: (Eq a) => a -> ScatterKernel a -> FusionM (Exp a)
 fuseScatterKernel a sk = do
   fused <- fuseScatterAppend a sk
@@ -2081,7 +2086,7 @@ fuseScatterKernelRules a sk =
       , endsInAppend body
       , S.null (decBoundVars dec `S.intersection` freeVarsExp (emitScatter a sk { skGuard = Nothing })) ->
           pure (ELetIn a dec (emitScatter a sk { skGuard = Just body }))
-    -- Rule 1: hoist ELetIn from values position.
+    -- Hoist ELetIn from the values position.
     ELetIn _ dec body | isArrayExp body ->
       let bound = decBoundVars dec
           fv = freeVarsExp (skCombine sk) `S.union` freeVarsExp (skDefault sk)
@@ -2091,7 +2096,7 @@ fuseScatterKernelRules a sk =
             else pure (emitScatter a sk)
     _ ->
       case skIndex sk of
-        -- Rule 2: hoist ELetIn from index position.
+        -- Hoist ELetIn from the index position.
         ELetIn _ dec body | isArrayExp body ->
           let bound = decBoundVars dec
               fv = freeVarsExp (skCombine sk) `S.union` freeVarsExp (skDefault sk)
@@ -2101,7 +2106,7 @@ fuseScatterKernelRules a sk =
                 then pure (ELetIn a dec (emitScatter a sk { skIndex = body }))
                 else pure (emitScatter a sk)
         _ ->
-          -- Rule 3: scatter chain fusion — when the default is itself a scatter
+          -- Scatter chain: when the default is itself a scatter
           -- with the same combine function, fold both into an EScatterChain.
           --
           --   scatter c (scatter c d0 idx0 vals0) idx1 vals1
@@ -2124,7 +2129,7 @@ fuseScatterKernelRules a sk =
                   (deepDflt, innerPhases) = collectChainPhases a innerSk
               in pure (liftChainToGen a (skCombine sk) deepDflt (innerPhases ++ [outerPhase]))
             _ ->
-              -- Rule 6: scatter_reindex — when both index and values are EMap over
+              -- Scatter reindex: when both index and values are EMap over
               -- the same source array (possibly with different mapping functions),
               -- avoid materialising both intermediate mapped arrays by converting
               -- to EScatterGenerate with inline generators for both index and values.
@@ -2235,19 +2240,19 @@ fuseScatterKernelRules a sk =
                           _ ->
                             emitWith idx'
                 _ ->
-                  -- Rule 3: absorb EMap on values side into combine.
+                  -- Absorb an EMap on the values side into the combine.
                   case scatterAbsorbMapValues a sk of
                     Just m -> do
                       (dec, sk') <- m
                       pure $ ELetIn a dec (emitScatter a sk')
                     Nothing ->
-                      -- Rule 4: simplify composite index producer.
+                      -- Simplify a composite index producer.
                       case asProducer (skIndex sk) of
                         Just pIdx | isCompositeProducerExp (skIndex sk) -> do
                           idx' <- emitProducer a pIdx
                           pure (emitScatter a sk { skIndex = idx' })
                         _ ->
-                          -- Rule 5: values side is a generate → emit EScatterGenerate to
+                          -- The values side is a generate: emit EScatterGenerate to
                           -- avoid materialising the intermediate values array.
                           case (skGuard sk, skValues sk) of
                             (Nothing, EGenerate _ _sh valFn) ->

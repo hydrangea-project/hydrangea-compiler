@@ -3,13 +3,10 @@
 -- |
 -- Module: Language.Hydrangea.GatherBoundsSpec
 --
--- Tests for static index bounds checking on gather kernels.
---
--- The type checker tracks an upper bound on integer array element values via a
--- synthetic SMT variable (@TValBound@).  Construction sites that produce
--- bounded integer arrays (@iota@, @sort_indices@, @make_index@) establish this
--- bound; @gather@ verifies that the index array's bound is at most the source
--- array's first dimension.
+-- Tests for static index bounds checking ("Language.Hydrangea.BoundsCheck"),
+-- mostly of gathers and scatters whose indices come from other arrays.  A
+-- refuted access is an error; an access the checker can neither prove nor
+-- refute is a warning.
 module Language.Hydrangea.GatherBoundsSpec (spec) where
 
 import Data.ByteString.Lazy.Char8 (ByteString)
@@ -187,11 +184,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
   -- ------------------------------------------------------------------ --
-  -- gather with unanalyzable index body: warning, not silent pass
-  -- ------------------------------------------------------------------ --
-  -- When a generator body is opaque to inferBVal (e.g. division), no
-  -- TValBound is established.  The bounds obligation is ungrounded, so the
-  -- solver emits a "could not verify" warning rather than silently accepting.
+  -- gather with untracked indices: a warning, not a silent pass
   -- ------------------------------------------------------------------ --
   describe "gather without established bounds" $ do
 
@@ -228,19 +221,14 @@ spec = describe "gather bounds checking" $ do
               warnings `shouldSatisfy` all (not . isInfixOf "could not verify")
 
   -- ------------------------------------------------------------------ --
-  -- Division bounds with PBound annotation
+  -- Division under a bound annotation
   -- ------------------------------------------------------------------ --
-  -- inferBVal now handles integer division when the dividend's bound is a
-  -- concrete TConst.  This occurs when the index variable has an explicit
-  -- [i bound N] annotation (PBound), which sets valBoundCtx[i] = TConst N.
-  -- For  [i bound N] = i / k:  exclusive upper bound = (N-1)/k + 1.
-  -- Without PBound the bound remains symbolic (TDim) and division still
-  -- produces an ungrounded obligation (warning, not error).
+  -- For [i bound N], i / k lies below (N-1)/k + 1.
   -- ------------------------------------------------------------------ --
   describe "division bounds with PBound annotation" $ do
 
     it "PBound i/2: bound = ceil(10/2) = 5; safe when source has 5 elements" $ do
-      -- [i bound 10]: i < 10 → i/2 < (10-1)/2+1 = 5.  5 ≤ 5 ✓
+      -- [i bound 10]: i < 10 → i/2 < (10-1)/2+1 = 5.  5 ≤ 5
       expectDecsOk $ BS.unlines
         [ "let src = generate [5] (let g [i] = i in g)"
         , "let idx = generate [10] (let f [i bound 10] = i / 2 in f)"
@@ -248,7 +236,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "PBound i/2: bound = 5; rejected when source has only 4 elements" $ do
-      -- [i bound 10] → i/2 bound = 5.  5 > 4 → UnsatConstraints.
+      -- [i bound 10] → i/2 bound = 5, but src has only 4 elements → unsafe.
       expectDecsError
         ( BS.unlines
             [ "let src = generate [4] (let g [i] = i in g)"
@@ -259,7 +247,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "PBound i/3: bound = ceil(9/3) = 3; safe when source has 3 elements" $ do
-      -- [i bound 9] → i/3 bound = (9-1)/3+1 = 3.  3 ≤ 3 ✓
+      -- [i bound 9] → i/3 bound = (9-1)/3+1 = 3.  3 ≤ 3
       expectDecsOk $ BS.unlines
         [ "let src = generate [3] (let g [i] = i in g)"
         , "let idx = generate [9] (let f [i bound 9] = i / 3 in f)"
@@ -267,7 +255,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "PBound (i/2)+1: bound = 6; safe when source has 6 elements" $ do
-      -- [i bound 10] → i/2 bound = 5 → (i/2)+1 bound = 6.  6 ≤ 6 ✓
+      -- [i bound 10] → i/2 bound = 5 → (i/2)+1 bound = 6.  6 ≤ 6
       expectDecsOk $ BS.unlines
         [ "let src = generate [6] (let g [i] = i in g)"
         , "let idx = generate [10] (let f [i bound 10] = i / 2 + 1 in f)"
@@ -275,7 +263,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "PBound (i/2)+1: bound = 6; rejected when source has only 5 elements" $ do
-      -- [i bound 10] → (i/2)+1 bound = 6.  6 > 5 → UnsatConstraints.
+      -- [i bound 10] → (i/2)+1 bound = 6, but src has only 5 elements → unsafe.
       expectDecsError
         ( BS.unlines
             [ "let src = generate [5] (let g [i] = i in g)"
@@ -285,11 +273,8 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
   -- ------------------------------------------------------------------ --
-  -- When a generate body is a simple arithmetic expression over the index
-  -- variable (e.g. i + 1, i % M, i * k, a constant), the compiler now
-  -- infers the value bound automatically without requiring [i bound N].
-  -- This closes false-negative gaps where unsafe programs were silently
-  -- accepted in permissive mode.
+  -- A generate body that is arithmetic over the index variable (i + 1,
+  -- i % M, i * k, a constant) needs no [i bound N] annotation.
   -- ------------------------------------------------------------------ --
   describe "generate body bound auto-inference without PBound" $ do
 
@@ -302,7 +287,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "i+1 body: unsafe gather into N-element source is rejected" $ do
-      -- i < 5, so i+1 ≤ 5; src has only 5 elements — TValBound 6 > 5: UNSAT
+      -- i < 5, so i+1 ≤ 5; src has only 5 elements — unsafe
       expectDecsError
         ( BS.unlines
             [ "let src = generate [5] (let g [i] = i in g)"
@@ -321,7 +306,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "i%4 body: unsafe gather into 3-element source is rejected" $ do
-      -- i % 4 may be up to 3; src has only 3 elements — TValBound 4 > 3: UNSAT
+      -- i % 4 may be up to 3; src has only 3 elements — unsafe
       expectDecsError
         ( BS.unlines
             [ "let src = generate [3] (let g [i] = i in g)"
@@ -340,7 +325,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "i*2 body: unsafe gather into N-element source is rejected" $ do
-      -- i < 5, so i*2 < 10; src has only 5 elements — TValBound 10 > 5: UNSAT
+      -- i < 5, so i*2 < 10; src has only 5 elements — unsafe
       expectDecsError
         ( BS.unlines
             [ "let src = generate [5] (let g [i] = i in g)"
@@ -351,7 +336,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "constant 0 body: safe gather into any non-empty source passes" $ do
-      -- All elements are 0; src has 5 elements — safe (TValBound = 1 ≤ 5)
+      -- All elements are 0; src has 5 elements — safe
       expectDecsOk $ BS.unlines
         [ "let src = generate [5] (let g [i] = i in g)"
         , "let idx = generate [10] (let f [i] = 0 in f)"
@@ -359,7 +344,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "constant 3 body: safe gather into 4-element source passes" $ do
-      -- All elements are 3; src has 4 elements — safe (TValBound = 4 ≤ 4)
+      -- All elements are 3; src has 4 elements — safe
       expectDecsOk $ BS.unlines
         [ "let src = generate [4] (let g [i] = i in g)"
         , "let idx = generate [10] (let f [i] = 3 in f)"
@@ -367,7 +352,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "constant 3 body: unsafe gather into 3-element source is rejected" $ do
-      -- All elements are 3; src has only 3 elements — TValBound 4 > 3: UNSAT
+      -- All elements are 3; src has only 3 elements — unsafe
       expectDecsError
         ( BS.unlines
             [ "let src = generate [3] (let g [i] = i in g)"
@@ -389,7 +374,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "scatter with i*2 indices: rejected when dst is too small" $ do
-      -- i < 5, i*2 < 10; dst has only 5 elements — TValBound 10 > 5: UNSAT
+      -- i < 5, i*2 < 10; dst has only 5 elements — unsafe
       expectDecsError
         ( BS.unlines
             [ "let n   = 5"
@@ -408,7 +393,7 @@ spec = describe "gather bounds checking" $ do
   describe "PBound value bound propagation" $ do
 
     it "identity body [i bound N] propagates bound N to gather" $ do
-      -- generate [N] (let f [i bound N] = i in f) has TValBound = N
+      -- generate [N] (let f [i bound N] = i in f) has elements below N
       expectDecsOk $ BS.unlines
         [ "let src = generate [5] (let g [i] = i in g)"
         , "let idx = generate [5] (let f [i bound 5] = i in f)"
@@ -469,9 +454,8 @@ spec = describe "gather bounds checking" $ do
   -- ------------------------------------------------------------------ --
   describe "make_index obligation discharge" $ do
 
-    -- When the source array's element bound is known (e.g. from a generate
-    -- whose body is a constant), the solver discharges the obligation cleanly
-    -- and emits no "make_index" or "could not verify" warning.
+    -- When the elements are known to be in range (here, a generate whose body
+    -- is a constant), the make_index assertion is proved without a warning.
     it "make_index with known source bound is discharged cleanly" $ do
       let src = BS.unlines
             [ "let src     = generate [10] (let f [i] = i in f)"
@@ -488,10 +472,8 @@ spec = describe "gather bounds checking" $ do
             Right (_, warnings) ->
               warnings `shouldSatisfy` all (not . isInfixOf "make_index bound not statically verified")
 
-    -- When the source array's element bound is NOT known (unanalyzable body),
-    -- the obligation is ungrounded and the solver emits a "could not verify"
-    -- note rather than a hard failure.  No "make_index bound not statically
-    -- verified" message should appear — that old warning is gone.
+    -- When the elements are not known, the assertion can be neither proved
+    -- nor refuted, which is a "could not verify" note rather than an error.
     it "make_index with unknown source bound emits could-not-verify note" $ do
       let src = BS.unlines
             [ "let src     = generate [10] (let f [i] = i in f)"
@@ -534,14 +516,14 @@ spec = describe "gather bounds checking" $ do
   describe "index bounds checking" $ do
 
     it "index with EBoundLetIn bound is safe when arr is large enough" $ do
-      -- let y bound 5 = 3 in index [y] arr; arr has 5 elements → PLe 5 5 → SAT
+      -- let y bound 5 = 3 in index [y] arr; arr has 5 elements → safe
       expectDecsOk $ BS.unlines
         [ "let arr  = generate [5] (let f [i] = i in f)"
         , "let main = let y bound 5 = 3 in index [y] arr"
         ]
 
     it "index with bound larger than arr is rejected" $ do
-      -- let y bound 5 = 3 in index [y] arr; arr has 4 elements → PLe 5 4 → UNSAT
+      -- let y bound 5 = 3 in index [y] arr; arr has 4 elements → unsafe
       expectDecsError
         ( BS.unlines
             [ "let arr  = generate [4] (let f [i] = i in f)"
@@ -551,14 +533,14 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "index x+1 with bound is safe when arr is large enough" $ do
-      -- x bound 5 → bound of x+1 = 6 → arr has 6 elements → PLe 6 6 → SAT
+      -- x bound 5 → bound of x+1 = 6 → arr has 6 elements → safe
       expectDecsOk $ BS.unlines
         [ "let arr  = generate [6] (let f [i] = i in f)"
         , "let main = let x bound 5 = 3 in index [x + 1] arr"
         ]
 
     it "index x+1 with bound too large is rejected" $ do
-      -- x bound 5 → bound of x+1 = 6 → arr has 5 elements → PLe 6 5 → UNSAT
+      -- x bound 5 → bound of x+1 = 6 → arr has 5 elements → unsafe
       expectDecsError
         ( BS.unlines
             [ "let arr  = generate [5] (let f [i] = i in f)"
@@ -568,14 +550,14 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "index inside generator with PBound is safe" $ do
-      -- i bound 5 via PBound, arr has 5 elements → PLe 5 5 → SAT
+      -- i bound 5 via PBound, arr has 5 elements → safe
       expectDecsOk $ BS.unlines
         [ "let arr  = generate [5] (let f [i] = i in f)"
         , "let main = generate [5] (let f [i bound 5] = index [i] arr in f)"
         ]
 
     it "index inside generator with PBound, arr too small, is rejected" $ do
-      -- i bound 5 via PBound, arr has 4 elements → PLe 5 4 → UNSAT
+      -- i bound 5 via PBound, arr has 4 elements → unsafe
       expectDecsError
         ( BS.unlines
             [ "let arr  = generate [4] (let f [i] = i in f)"
@@ -586,9 +568,8 @@ spec = describe "gather bounds checking" $ do
 
   describe "standalone function obligations" $ do
     it "defers a standalone index obligation to call sites without warning" $ do
-      -- A top-level function with unconstrained parameters keeps its residual
-      -- obligation on the function scheme. The checker should not warn until a
-      -- concrete call site either proves or violates that obligation.
+      -- A function is checked where it is called, so a function no call reaches
+      -- gives no warning.
       let src = BS.unlines
             [ "let arr  = generate [5] (let f [i] = i in f)"
             , "let f [i] = index [i] arr"  -- standalone function, i is free
@@ -624,7 +605,7 @@ spec = describe "gather bounds checking" $ do
 
     it "verifies concrete index variable when value is known" $ do
       -- let x = 2 in index [x] arr where arr has 5 elements
-      -- x's pred var is linked to 2 → obligation 2 < 5 is verified
+      -- x = 2, and 2 < 5
       let src = BS.unlines
             [ "let arr  = generate [5] (let g [i] = i in g)"
             , "let main = let x = 2 in index [x] arr"
@@ -648,11 +629,10 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
 
-    -- Arithmetic over concrete values: termFromExp on EBinOp now uses pred vars
-    -- for each EVar operand, so the computed value is trackable through the chain.
+    -- Arithmetic over let-bound constants is computed exactly.
 
     it "verifies arithmetic index when result is in bounds" $ do
-      -- let x = 3 in index [x + 1] arr (5 elements) → 4 < 5 ✓
+      -- let x = 3 in index [x + 1] arr (5 elements) → 4 < 5
       let src = BS.unlines
             [ "let arr  = generate [5] (let g [i] = i in g)"
             , "let main = let x = 3 in index [x + 1] arr"
@@ -677,7 +657,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "verifies last valid concrete index" $ do
-      -- let x = 4 in index [x] arr (5 elements) → 4 < 5 ✓
+      -- let x = 4 in index [x] arr (5 elements) → 4 < 5
       let src = BS.unlines
             [ "let arr  = generate [5] (let g [i] = i in g)"
             , "let main = let x = 4 in index [x] arr"
@@ -701,8 +681,7 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
 
-    -- Inline generator lambdas (not named declarations) benefit from the same
-    -- EGenerate hypothesis emission as named functions.
+    -- Inline generator lambdas are checked like named functions.
 
     it "verifies index inside inline generator lambda" $ do
       -- generate [5] (let f [i] = index [i] arr in f) where arr has 5 elements
@@ -873,8 +852,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "map with non-inline fn: out-of-bounds caught (f x = x+1, iota 5 vs src [3])" $ do
-      -- Phase 4: output bound of map propagated from definition body.
-      -- f x = x + 1  over iota 5 gives elements [1..5]; src has only 3 elements → UnsatConstraints.
+      -- f x = x + 1 over iota 5 gives elements [1..5]; src has only 3 elements → unsafe.
       expectDecsError
         ( BS.unlines
             [ "let src    = generate [3] (let g [i] = i in g)"
@@ -886,7 +864,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "map with non-inline fn: in-bounds passes (f x = x+1, iota 5 vs src [6])" $ do
-      -- Phase 4: elements [1..5] from f(iota 5), src has 6 elements → safe.
+      -- Elements [1..5] from f(iota 5), src has 6 elements → safe.
       expectDecsOk $ BS.unlines
         [ "let src    = generate [6] (let g [i] = i in g)"
         , "let f x    = x + 1"
@@ -894,22 +872,19 @@ spec = describe "gather bounds checking" $ do
         , "let main   = gather idx src"
         ]
 
-    -- Phase 1: TValBoundDim propagated through emitRefineLink for array parameters.
-    -- The bound check here verifies that passing an array through generate's function
-    -- argument propagates the element bound; the EGenerate + gather chain already
-    -- tested this.  The new Phase 1 change enables it via EApp as well.
-    it "Phase 1 – iota element bound propagates: identity map via EApp (safe)" $ do
-      -- Passing iota 5 through map identity preserves the TValBoundDim = 5 bound.
-      -- src has exactly 5 elements → gather is safe.
+    -- The elements of iota pass through a mapped function unchanged.
+    it "iota element bound propagates through an identity map (safe)" $ do
+      -- map identity (iota 5) has elements below 5; src has exactly 5
+      -- elements → safe.
       expectDecsOk $ BS.unlines
         [ "let src    = generate [5] (let g [i] = i in g)"
         , "let idx    = map (let f x = x in f) (iota 5)"
         , "let main   = gather idx src"
         ]
 
-    it "Phase 1 – iota element bound propagates: identity map via EApp (rejected)" $ do
-      -- Passing iota 5 through map identity preserves TValBoundDim = 5.
-      -- src has only 4 elements → unsafe.
+    it "iota element bound propagates through an identity map (rejected)" $ do
+      -- map identity (iota 5) has elements up to 4; src has only 4 elements
+      -- → unsafe.
       expectDecsError
         ( BS.unlines
             [ "let src    = generate [4] (let g [i] = i in g)"
@@ -919,8 +894,9 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
 
-    -- Phase 3: non-inline function element bound hypothesis grounds parameter obligations.
-    it "Phase 3 – map with non-inline fn: parameter obligation grounded (rejected)" $ do
+    -- A named function mapped over iota is checked for the elements it is
+    -- applied to.
+    it "map with a named function: index in the function rejected" $ do
       -- f i = index [i] src requires i < 3; map f (iota 5) feeds i in [0..4] → unsafe.
       expectDecsError
         ( BS.unlines
@@ -931,10 +907,8 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
 
-    it "Phase 3 – map with non-inline fn: parameter obligation grounded (safe)" $ do
+    it "map with a named function: index in the function accepted" $ do
       -- f i = index [i] src requires i < 5; map f (iota 5) feeds i in [0..4] → safe.
-      -- Note: f's own definition emits an ungrounded warning (no caller-side bound at def
-      -- time), but map f (iota 5) itself introduces no new UnsatConstraints.
       expectDecsOk $ BS.unlines
         [ "let src    = generate [5] (let g [i] = i in g)"
         , "let f i    = index [i] src"
@@ -1083,8 +1057,6 @@ spec = describe "gather bounds checking" $ do
       -- generate [K] (let f [k] = [k, 0] in f) produces Array[K] (Int,Int)
       -- where component 0 < K and component 1 < 1 (constant 0).
       -- src : Array[K][10] Int, so dim 0 = K and dim 1 = 10.
-      -- TValBoundDim idx 0 = K ≤ K = TDim src 0  ✓
-      -- TValBoundDim idx 1 = 1 ≤ 10 = TDim src 1 ✓
       expectDecsOk $ BS.unlines
         [ "let src  = generate [10, 10] (let f [i, j] = i in f)"
         , "let idx  = generate [10] (let f [k] = [k, 0] in f)"
@@ -1109,8 +1081,7 @@ spec = describe "gather bounds checking" $ do
         , "let main = gather idx src"
         ]
 
-    it "1D gather unchanged after refactor (smoke test)" $ do
-      -- Scalar index array: TValBoundDim idxVar 0 ≤ TDim srcVar 0
+    it "1D gather with a scalar index array" $ do
       expectDecsOk $ BS.unlines
         [ "let src  = generate [10] (let f [i bound 10] = i in f)"
         , "let idx  = iota 10"
@@ -1119,7 +1090,7 @@ spec = describe "gather bounds checking" $ do
 
     it "map producing pairs → 2D gather, safe" $ do
       -- map (let f x = [x, 0] in f) (iota K) produces Array[K] (Int,Int)
-      -- with TValBoundDim 0 = K, TValBoundDim 1 = 1
+      -- whose components are below K and 1.
       expectDecsOk $ BS.unlines
         [ "let src  = generate [10, 10] (let f [i, j] = i in f)"
         , "let idx  = map (let f x = [x, 0] in f) (iota 10)"
@@ -1132,7 +1103,7 @@ spec = describe "gather bounds checking" $ do
   describe "scatter_guarded bounds checking" $ do
 
     it "iota N as index into fill [N] 0 is safe" $ do
-      -- iota 5 elements in [0,5); dst has 5 elements — TValBoundDim = 5 ≤ dim = 5 ✓
+      -- iota 5 elements in [0,5); dst has 5 elements — safe
       expectDecsOk $ BS.unlines
         [ "let dst  = fill [5] 0"
         , "let idx  = iota 5"
@@ -1142,7 +1113,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "iota N as index into fill [N+1] 0 is safe" $ do
-      -- iota 5 elements bounded by 5; dst has 6 elements — 5 ≤ 6 ✓
+      -- iota 5 elements bounded by 5; dst has 6 elements — 5 ≤ 6
       expectDecsOk $ BS.unlines
         [ "let dst  = fill [6] 0"
         , "let idx  = iota 5"
@@ -1152,7 +1123,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "iota 6 as index into fill [5] 0 is rejected" $ do
-      -- iota 6 elements may be up to 5; dst has only 5 elements — 6 ≤ 5 is UNSAT
+      -- iota 6 elements may be up to 5; dst has only 5 elements — 6 ≤ 5 is false → unsafe
       expectDecsError
         ( BS.unlines
             [ "let dst  = fill [5] 0"
@@ -1165,7 +1136,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "make_index N annotation satisfies obligation for fill [N]" $ do
-      -- make_index N establishes TValBoundDim = N; fill [N] gives dim = N → N ≤ N ✓
+      -- make_index N asserts elements below N; fill [N] has N elements → safe
       expectDecsOk $ BS.unlines
         [ "let n    = 8"
         , "let dst  = fill [n] 0"
@@ -1177,7 +1148,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "make_index 6 annotation rejected for fill [5] destination" $ do
-      -- make_index 6 asserts bound = 6; dst has dim = 5 — 6 ≤ 5 is UNSAT
+      -- make_index 6 asserts bound = 6; dst has dim = 5 — 6 ≤ 5 is false → unsafe
       expectDecsError
         ( BS.unlines
             [ "let dst  = fill [5] 0"
@@ -1249,9 +1220,8 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "% result bound from constant modulus is used for gather" $ do
-      -- let x bound 5 = 3 in (x % 5) has bound 5 — auto from inferBVal (Mod _)
-      -- Here we test that generate with % body establishes the right bound.
-      -- generate [5] (let f [i bound 5] = i % 3 in f) has TValBound = 3; src has 3 → safe
+      -- generate [5] (let f [i bound 5] = i % 3 in f) has elements below 3;
+      -- src has 3 → safe
       expectDecsOk $ BS.unlines
         [ "let src = generate [3] (let g [i] = i in g)"
         , "let idx = generate [5] (let f [i bound 5] = i % 3 in f)"
@@ -1259,7 +1229,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "% result bound too large for source is rejected" $ do
-      -- i % 4 has bound 4; src has only 3 elements → 4 ≤ 3 is UNSAT
+      -- i % 4 has bound 4; src has only 3 elements → 4 ≤ 3 is false → unsafe
       expectDecsError
         ( BS.unlines
             [ "let src = generate [3] (let g [i] = i in g)"
@@ -1270,7 +1240,7 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
     it "% with concrete modulus propagates bound for scatter" $ do
-      -- i % 4 has bound 4; dst has 4 elements → TConst 4 ≤ TConst 4 ✓
+      -- i % 4 has bound 4; dst has 4 elements → 4 ≤ 4
       expectDecsOk $ BS.unlines
         [ "let n  = 10"
         , "let dst  = fill [4] 0"
@@ -1282,20 +1252,20 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "% chain: x % m is a safe EBoundLetIn rhs with bound annotation" $ do
-      -- let x bound 5 = 7 % 5 in index [x] arr(5) — x < 5 by % bound → SAT
+      -- let x bound 5 = 7 % 5 in index [x] arr(5) — x < 5 → safe
       expectDecsOk $ BS.unlines
         [ "let arr  = generate [5] (let g [i] = i in g)"
         , "let main = let x bound 5 = 7 % 5 in index [x] arr"
         ]
 
   -- ------------------------------------------------------------------ --
-  -- NIA (nonlinear integer arithmetic) via EBoundLetIn + Z3
+  -- Nonlinear integer arithmetic under bound annotations
   -- ------------------------------------------------------------------ --
   describe "NIA bounds verification via EBoundLetIn" $ do
 
     it "2D flat index: z*ny + y < ny*nz given 0<=y<ny, 0<=z<nz" $ do
       -- let y bound ny = ...; let z bound nz = ...;
-      -- let flat bound (ny * nz) = z * ny + y → Z3 verifies NIA obligation
+      -- let flat bound (ny * nz) = z * ny + y: the bound is proved
       expectDecsOk $ BS.unlines
         [ "let ny = 4"
         , "let nz = 3"
@@ -1314,8 +1284,8 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "3D flat index: (z*ny + y)*nx + x < nx*ny*nz" $ do
-      -- Mirrors the voxel_rasterization benchmark pattern with concrete constants.
-      -- x<nx, y<ny, z<nz → (z*ny+y)*nx+x < nx*ny*nz verified by Z3.
+      -- The voxel_rasterization benchmark pattern, with concrete constants.
+      -- x<nx, y<ny, z<nz → (z*ny+y)*nx+x < nx*ny*nz is proved.
       expectDecsOk $ BS.unlines
         [ "let nx = 3"
         , "let ny = 4"
@@ -1337,20 +1307,8 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "NIA: incorrect bound on flat index is rejected" $ do
-      -- flat bound (nx * ny * nz - 1) is wrong: (z*ny+y)*nx+x can equal nx*ny*nz-1
-      -- but cannot be < nx*ny*nz-1 in general → Z3 should refute or the
-      -- scatter obligation PLe (nx*ny*nz - 1) (nx*ny*nz) is SAT but the
-      -- declared bound nx*ny*nz - 1 < nx*ny*nz means TValBoundDim = nx*ny*nz-1
-      -- and dim(dst) = nx*ny*nz → PLe (nx*ny*nz-1) (nx*ny*nz) is SAT (not rejected).
-      -- Instead test a clearly wrong bound: flat bound (nx * ny * nz - 1) when
-      -- dst has size nx * ny * nz - 1 → some inputs produce flat = nx*ny*nz-1
-      -- which violates the inner NIA obligation flat < nx*ny*nz-1.
-      -- Use a concrete small bound that Z3 can refute:
-      -- x<3, y<4, z<2 so flat = (z*4+y)*3+x can be at most 2*4*3+3*4+3-... max is 23.
-      -- nx*ny*nz = 24. If we say bound is 23 (= nx*ny*nz - 1), the NIA obligation
-      -- (z*ny+y)*nx+x < 23 is not always true (flat can equal 23 when z=1,y=3,x=2).
-      -- The NIA solver should emit an unsatisfiability or the scatter bound 23 < 24 is fine.
-      -- A cleaner rejection: use a clearly too-small destination.
+      -- flat = (z*4 + y)*3 + x lies in [0, 24) (it is 23 at z=1, y=3, x=2),
+      -- but dst has only nx*ny*nz - 1 = 23 elements → unsafe.
       expectDecsError
         ( BS.unlines
             [ "let nx = 3"
@@ -1377,8 +1335,7 @@ spec = describe "gather bounds checking" $ do
   -- ------------------------------------------------------------------ --
   -- max expression bounds
   -- ------------------------------------------------------------------ --
-  -- The bounds engine now handles `max e1 e2` (saturated application of the
-  -- `max` stdlib function): the element bound is max(bound(e1), bound(e2)).
+  -- `max e1 e2` lies below the larger of the bounds of e1 and e2.
   -- ------------------------------------------------------------------ --
   describe "max expression bounds" $ do
 
@@ -1427,8 +1384,7 @@ spec = describe "gather bounds checking" $ do
   -- ------------------------------------------------------------------ --
   -- if-then-else conditional bounds
   -- ------------------------------------------------------------------ --
-  -- For `if cond then e1 else e2`, the element bound is
-  -- max(bound(e1), bound(e2)) — conservative but always sound.
+  -- Each branch of `if cond then e1 else e2` must be in bounds.
   -- ------------------------------------------------------------------ --
   describe "if-then-else conditional bounds" $ do
 
@@ -1471,18 +1427,13 @@ spec = describe "gather bounds checking" $ do
         (isInfixOf "UnsatConstraints")
 
   -- ------------------------------------------------------------------ --
-  -- Transitive constant propagation in the solver
-  -- ------------------------------------------------------------------ --
-  -- The solver now iterates buildConstMap + applyConstMapToPred to a
-  -- fixpoint, so chains like  dim(p42) = dim(p7)  and  dim(p7) = 5
-  -- are resolved to  dim(p42) = 5  even though a single pass would not
-  -- propagate the second fact into the first.
+  -- Sizes that flow through several arrays
   -- ------------------------------------------------------------------ --
   describe "transitive constant propagation" $ do
 
     it "two-hop shape chain: gather safe when sizes match via transitivity" $ do
       -- iota 5 → sort_indices → gather against generate [5]:
-      -- TValBound(sort) = TDim(iota) = 5, TDim(src) = 5; chain resolves to 5 ≤ 5
+      -- the permutation's elements are below 5, and src has 5 elements → safe
       expectDecsOk $ BS.unlines
         [ "let src  = generate [5] (let g [i] = i in g)"
         , "let base = iota 5"
@@ -1491,7 +1442,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "two-hop shape chain: gather rejected when source too small" $ do
-      -- iota 6 → sort_indices, gather against generate [5]: bound 6 > 5 → UNSAT
+      -- iota 6 → sort_indices, gather against generate [5]: elements up to 5 → unsafe
       expectDecsError
         ( BS.unlines
             [ "let src  = generate [5] (let g [i] = i in g)"
@@ -1515,14 +1466,14 @@ spec = describe "gather bounds checking" $ do
   -- ------------------------------------------------------------------ --
   -- coo_sum_duplicates / csr_from_sorted_coo element-bound propagation
   -- ------------------------------------------------------------------ --
-  -- Both constructors now emit TValBoundDim facts on their output index
-  -- arrays (rows/cols for COO; col_idx for CSR) so that downstream
-  -- gathers can be statically verified without extra annotations.
+  -- The index arrays these constructors return (rows/cols for COO, col_idx
+  -- for CSR) are known to lie below nrows and ncols, so gathers through them
+  -- need no annotations.
   -- ------------------------------------------------------------------ --
   describe "sparse array constructor bound propagation" $ do
 
     it "COO: gather coo.rows into nrows-sized source accepted" $ do
-      -- coo_sum_duplicates 3 4 6 … produces rows with TValBoundDim = 3;
+      -- coo_sum_duplicates 3 4 6 … produces rows below 3;
       -- gather into generate [3] is therefore safe.
       expectDecsOk $ BS.unlines
         [ "let rows = generate [6] (let f [i] = i / 2 in f)"
@@ -1559,7 +1510,7 @@ spec = describe "gather bounds checking" $ do
         ]
 
     it "CSR: gather csr.col_idx into ncols-sized source accepted" $ do
-      -- csr_from_sorted_coo 3 4 … produces col_idx with TValBoundDim = 4;
+      -- csr_from_sorted_coo 3 4 … produces col_idx below 4;
       -- gather into generate [4] is therefore safe.
       expectDecsOk $ BS.unlines
         [ "let rows = generate [4] (let f [i] = i / 2 in f)"
@@ -1587,27 +1538,13 @@ spec = describe "gather bounds checking" $ do
   -- ------------------------------------------------------------------ --
   -- bound propagation through nested lets and generates                 --
   -- ------------------------------------------------------------------ --
-  -- These tests exercise the three new inference paths added to Infer.hs:
-  --
-  --  Change 1 (inferBVal EIndex): when the argument to 'index' is a named
-  --    array variable with a registered value-bound dimension, the scalar
-  --    element inherits that bound (BoundOf (TValBoundDim rfVar 0)).
-  --
-  --  Change 2 (ELetIn scalar bound propagation): zero-argument scalar let-
-  --    bindings check whether the RHS has an inferrable BoundOf value; if
-  --    so, the bound is entered into valBoundCtx for the continuation.
-  --    This lets bound information flow through chains of lets.
-  --
-  --  Change 3 (EGenerate pre-created arrVar): the generator's index param
-  --    is inserted into valBoundCtx with bound TDim arrVar 0 BEFORE the
-  --    function body is type-checked, so nested lets inside the body can
-  --    chain their bounds off the generator index.
+  -- An element read from a make_index array, through any chain of lets, is
+  -- known to lie below the asserted bound.
   describe "bound propagation through nested lets" $ do
 
-    -- Change 1: EIndex propagates the array's value-bound dimension.
-    -- 'col_idx' is a make_index with bound ncols; indexing into it yields
-    -- an element whose value is statically known to be < ncols.
-    it "let-bound index element inherits array value bound (Change 1)" $ do
+    -- 'col_idx' is a make_index with bound ncols, so an element read from it
+    -- is below ncols.
+    it "let-bound index element inherits array value bound" $ do
       expectDecsOk $ BS.unlines
         [ "let ncols    = 5"
         , "let nnz      = 4"
@@ -1618,7 +1555,7 @@ spec = describe "gather bounds checking" $ do
         , "let main = generate [nnz] get_val"
         ]
 
-    it "let-bound index element: rejected when dest array too small (Change 1)" $ do
+    it "let-bound index element: rejected when dest array too small" $ do
       -- col_idx has value bound ncols=5, but x_vec only has 4 elements.
       expectDecsError
         ( BS.unlines
@@ -1633,9 +1570,8 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
 
-    -- Change 2: ELetIn propagates bound through a chain of scalar lets.
-    -- 'col' is bounded by col_idx's value dimension; indexing into x_vec is safe.
-    it "scalar let chain propagates bound for gather (Change 2)" $ do
+    -- 'col' is bounded by col_idx's bound; indexing into x_vec is safe.
+    it "scalar let chain propagates bound for gather" $ do
       expectDecsOk $ BS.unlines
         [ "let ncols   = 6"
         , "let nnz     = 3"
@@ -1647,7 +1583,7 @@ spec = describe "gather bounds checking" $ do
         , "                index [col] x_vec)"
         ]
 
-    it "scalar let chain: rejected when destination too small (Change 2)" $ do
+    it "scalar let chain: rejected when destination too small" $ do
       -- col_idx value bound = 6, but x_vec has only 5 elements.
       expectDecsError
         ( BS.unlines
@@ -1663,9 +1599,9 @@ spec = describe "gather bounds checking" $ do
         )
         (isInfixOf "UnsatConstraints")
 
-    -- Change 3: the generator index 'k' is in valBoundCtx with bound TDim arrVar 0
-    -- during body inference, so lets chaining off 'k' can inherit bounds.
-    it "generate index parameter bound enables nested let chains (Change 3)" $ do
+    -- The generator index 'k' ranges over the generate's shape, so reading
+    -- col_idx at k is in bounds.
+    it "generate index parameter bound enables nested let chains" $ do
       expectDecsOk $ BS.unlines
         [ "let ncols    = 4"
         , "let nnz      = 6"
@@ -1677,10 +1613,8 @@ spec = describe "gather bounds checking" $ do
         , "                 index [col] x_vec)"
         ]
 
-    -- SpMV-style double-nested generate: inner generate produces row segments
-    -- whose element indices are bounded by the column count.  This exercises
-    -- all three changes together in a realistic pattern.
-    it "SpMV-style nested generate: col index bounded by ncols (all changes)" $ do
+    -- SpMV-style: a column index read from col_idx indexes the vector.
+    it "SpMV-style nested generate: col index bounded by ncols" $ do
       expectDecsOk $ BS.unlines
         [ "let ncols    = 5"
         , "let nnz      = 8"
@@ -1692,7 +1626,7 @@ spec = describe "gather bounds checking" $ do
         , "                 index [col] x_vec)"
         ]
 
-    it "SpMV-style: rejected when x_vec too small for col bound (all changes)" $ do
+    it "SpMV-style: rejected when x_vec too small for col bound" $ do
       -- col values bounded by ncols=5 but x_vec has only 4 elements.
       expectDecsError
         ( BS.unlines
@@ -1710,10 +1644,9 @@ spec = describe "gather bounds checking" $ do
 
   describe "call-site fact isolation" $ do
 
-    -- Facts about a shared (monomorphic) helper's parameters must not be
-    -- conjoined across call sites.  Before the CallHyp fix, the two moduli
-    -- pinned one parameter variable to both constants and the solver rejected
-    -- the program with an absurd constant contradiction (e.g. "3 = 5").
+    -- A helper called with different constant arguments is checked separately
+    -- at each call: facts from one call must not constrain another, or two
+    -- moduli would contradict each other (3 = 5).
     it "accepts a local helper applied with two different constant arguments" $ do
       expectDecsOk $ BS.unlines
         [ "let main ="

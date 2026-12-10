@@ -1,8 +1,6 @@
 # Array kernels and primitives
 
-This page lists the array-oriented primitives supported by Hydrangea today.
-For each entry, the syntax matches the surface language, and the argument
-descriptions follow the compiler's current naming.
+The array primitives of the Hydrangea language, with their surface syntax.
 
 ## Core combinators
 

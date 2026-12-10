@@ -114,7 +114,7 @@ Without this caching, the 1.6 million contributions would be re-scattered every 
 
 ### Scatter fusion
 
-The three `generate` calls feeding the scatter are each simple index-range → computed-value functions.  The compiler identifies this as the **scatter_reindex** pattern (Case 6a) and fuses all three into the scatter loop body — no intermediate arrays are materialised.
+The three `generate` calls feeding the scatter are each simple index-range → computed-value functions.  The compiler recognizes this pattern (scatter reindexing) and fuses all three into the scatter loop body, so no intermediate arrays are materialised.
 
 ### Pixel loop parallelisation
 

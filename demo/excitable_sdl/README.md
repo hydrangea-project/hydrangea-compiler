@@ -41,19 +41,12 @@ Each call performs:
 1. **Brush injection**: if the mouse is down, a small disk around the brush position is overwritten with a phase ramp.
 2. **Batched stepping**: the kernel runs `substeps` iterations internally with `foldl`, so the time loop lives inside Hydrangea instead of the SDL harness.
 
-Each substep is intentionally split into two logical stencil stages:
+Each substep has two stencil stages:
 
 1. **Neighbour tally**: for each interior cell, count how many of the 8 Moore neighbours already have the cell's successor phase.
 2. **Transition**: if at least one neighbour already has the cell's successor phase, advance the cell by one phase modulo `phase_count`; otherwise leave it unchanged.
 
-The border is kept fixed so the core 3x3 stencil uses direct `i +/- 1`, `j +/- 1` accesses without periodic wraparound. That keeps the main recurrence closer to the affine stencil shape we want for future polyhedral work.
-
-## Why this is a useful future polyhedral target
-
-- The main work is a real 2D stencil over a time-stepped phase field.
-- The time loop is inside Hydrangea via `foldl`, which is the right shape for future schedule-based transformations.
-- The substep is deliberately staged as "count neighbours" then "apply transition", giving future fusion/distribution work something meaningful to optimize.
-- The fixed-border interior update is closer to the kind of stencil kernel that future skewing and wavefront schedules should handle.
+The border is kept fixed, so the 3x3 stencil uses direct `i +/- 1`, `j +/- 1` accesses without periodic wraparound.
 
 ## Build
 

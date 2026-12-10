@@ -8,10 +8,6 @@
    many dense collisions into a small histogram, but no large voxel-grid state
    or floating-point trilinear weights.
 
-   This benchmark currently uses `--no-solver-check`: the guarded chained route
-   expressions are valid, but refinement inference does not yet prove all facts
-   needed for the nested fused scatter pipeline.
-
    Environment variables:
      KDECHAIN_N            -- number of source samples
      KDECHAIN_BINS         -- number of output histogram bins

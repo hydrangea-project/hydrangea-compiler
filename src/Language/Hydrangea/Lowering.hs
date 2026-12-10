@@ -924,9 +924,9 @@ lowerExpDefault expr = case expr of
     met2 <- elemTypeOfAtom a2
     t <- freshCVar "pair"
     -- Use CEInt as a placeholder only when the real type is unknown; CFGTyping
-    -- will recover the correct type via its fixpoint.  Crucially, do NOT
-    -- register a pair type whose components default to CTInt64 — that would
-    -- poison procTypeEnv and prevent CFGTyping from converging to the correct type.
+    -- will recover the correct type via its fixpoint.  A pair type whose
+    -- components default to CTInt64 is not registered: it would enter
+    -- procTypeEnv and keep CFGTyping from converging to the correct type.
     let et1 = fromMaybe CEInt met1
         et2 = fromMaybe CEInt met2
     case (met1, met2) of
@@ -1479,12 +1479,12 @@ lowerExpDefault expr = case expr of
       registerCType acc accTy
       registerArrayOf outArr accTy
     propagatePairInfo acc ai
-    -- Fix 1: use lowerReductionStep so the inner LoopReduction carries a
-    -- ReductionSpec (enables the SIMD reduction clause, same as other sites).
+    -- lowerReductionStep gives the inner LoopReduction a ReductionSpec, which
+    -- enables the SIMD reduction clause.
     (bodyStmts, mRedop) <- lowerReductionStep fnExp acc elem'
     let mReductionSpec = reductionSpecFor acc ai mRedop
-    -- Fix 2: fuse a 1D generate directly into the inner loop, avoiding
-    -- allocation and two-pass I/O on the intermediate values array.
+    -- A 1-D generate is fused into the inner loop, so the values array is
+    -- never allocated.
     -- Register elemIx as CTInt64 so inlineArrayFn1D sees the correct type
     -- when deciding how to bind the PVec parameter.
     registerCType elemIx CTInt64
@@ -1503,8 +1503,8 @@ lowerExpDefault expr = case expr of
              , SAssign outN (RBinOp CSub (AVar offsetsN) (AInt 1))
              , SAssign outShp (RTuple [AVar outN])
              , SAssign outArr (RArrayAlloc (AVar outShp))
-             -- Fix 3: LoopSegRedOuter → CodegenC emits schedule(dynamic) for
-             -- load balance on irregular segment lengths.
+             -- LoopSegRedOuter: CodegenC emits schedule(dynamic) to balance
+             -- segments of irregular length.
              , SLoop (LoopSpec [seg] [atomToIndexExpr (AVar outN)] Serial Nothing LoopSegRedOuter [])
                  [ SAssign start (RArrayLoad ao (AVar seg))
                  , SAssign nextSeg (RBinOp CAdd (AVar seg) (AInt 1))

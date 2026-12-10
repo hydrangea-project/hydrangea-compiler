@@ -4,9 +4,9 @@
    flattened dense voxel grid with scatter_guarded (+.), and returns a scalar
    checksum.
 
-   This benchmark currently relies on `--no-solver-check` because the refinement
-   solver does not yet infer the necessary facts for the fused contribution
-   pipeline.
+   The grid extents come from the environment and are not checked, so the
+   bounds checker finds out-of-range routes for nonpositive extents; the
+   benchmark is compiled with `--no-solver-check`.
 
    Environment variables:
      VSPLAT_POINTS       -- number of source points
