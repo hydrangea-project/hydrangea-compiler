@@ -27,6 +27,14 @@ spec = describe "Parallelize" $ do
       [SLoop spec' _] -> lsExec spec' `shouldBe` Parallel (ParallelSpec ParallelGeneric Nothing Nothing)
       _ -> expectationFailure "Expected a single parallelized loop"
 
+  it "parallelizes a loop inside a conditional" $ do
+    let loop = SLoop (LoopSpec ["i"] [IConst 8] Serial Nothing LoopPlain [])
+                 [SArrayWrite (AVar "out") (AVar "i") (AInt 1)]
+    case parallelizeStmts [SIf (AVar "c") [loop] []] of
+      [SIf _ [SLoop spec' _] []] ->
+        lsExec spec' `shouldBe` Parallel (ParallelSpec ParallelGeneric Nothing Nothing)
+      _ -> expectationFailure "Expected a conditional around one loop"
+
   it "parallelizes simple LoopMap kernels at top level" $ do
     let loop = SLoop (LoopSpec ["i"] [IConst 8] Serial Nothing LoopMap [])
                  [SArrayWrite (AVar "out") (AVar "i") (AInt 1)]

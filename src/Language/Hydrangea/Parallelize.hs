@@ -981,6 +981,8 @@ parallelizeProcWithFacts arrayFacts typeEnv allocSizes stmts = go False stmts
              Nothing         -> [SLoop spec  body']
       SParallelRegion body ->
         [SParallelRegion (go True body)]
+      SIf cond thn els ->
+        [SIf cond (go insideParallel thn) (go insideParallel els)]
       _ -> [stmt]
 
 -- | Rewrite eligible serial loops in one procedure using the array facts

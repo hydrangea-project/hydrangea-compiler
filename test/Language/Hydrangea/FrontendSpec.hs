@@ -30,7 +30,7 @@ import Language.Hydrangea.Frontend
 import Language.Hydrangea.Infer (defaultInferOptions, InferOptions(..))
 import Language.Hydrangea.Lexer (Range)
 import Language.Hydrangea.Syntax
-import Language.Hydrangea.TestUtil (lineWithAll, loopsIn, ompPragmas, parallelStrategies)
+import Language.Hydrangea.TestUtil (cFunctionBody, lineWithAll, loopsIn, ompPragmas, parallelStrategies)
 import Test.Hspec
 
 parseExpOrFail :: ByteString -> IO (Exp Range)
@@ -983,6 +983,16 @@ spec = do
       -- Only a guard-bounded 2-D nest gets dynamic scheduling, to balance
       -- its uneven rows.
       ompPragmas csrc `shouldContain` ["#pragma omp parallel for schedule(dynamic, 64)"]
+
+    it "runs the interior of a 2-D stencil as a parallel loop" $ do
+      -- The interior loop sits under the guards that the array is large enough
+      -- to have one.
+      csrc <- emitParallelCFromSource $ BS.pack $ unlines
+        [ "let img = generate [64, 64] (fn [i, j] => float_of (i * j))"
+        , "let main = stencil clamp (fn acc => acc (-1) 0 +. acc 1 0 -. (2.0 *. acc 0 0)) img"
+        ]
+      cFunctionBody "hyd_main" csrc `shouldSatisfy`
+        maybe False (any ("#pragma omp parallel for" `isInfixOf`))
 
     it "emits OpenMP parallel loops for injective scatter kernels" $ do
       csrc <- emitParallelCFromSource $ BS.pack $ unlines
