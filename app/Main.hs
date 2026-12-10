@@ -10,7 +10,7 @@
 module Main where
 
 import CBackend (compileAndRunC)
-import MetalBackend (compileAndRunMetal)
+import Language.Hydrangea.MetalBackend (compileAndRunMetal)
 import Control.Monad (forM_, when)
 import Data.ByteString.Lazy.Char8 (unpack)
 import Data.ByteString.Lazy.Char8 qualified as BS

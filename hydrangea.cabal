@@ -50,6 +50,7 @@ library
                    , Language.Hydrangea.CFGPipeline
                    , Language.Hydrangea.CodegenC
                    , Language.Hydrangea.CodegenMSL
+                   , Language.Hydrangea.MetalBackend
                    , Language.Hydrangea.Dependence
                    , Language.Hydrangea.GuardBounds
                    , Language.Hydrangea.ErrorFormat
@@ -66,6 +67,10 @@ library
                     , unification-fd
                     , deriving-compat
                     , sbv
+                    , directory
+                    , filepath
+                    , process
+                    , temporary
     include-dirs:    third_party/simde
     default-language: GHC2021
     build-tool-depends: alex:alex, happy:happy
@@ -85,7 +90,6 @@ executable hydrangea-compiler
     hs-source-dirs:   app
     default-language: GHC2021
     other-modules:    CBackend
-                    , MetalBackend
 
 test-suite hydrangea-test
     import:           warnings
