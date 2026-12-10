@@ -306,10 +306,24 @@ codegenMSLSingle opts prog@(CFG.Program procs) = do
 
 -- | True for a loop the GPU can run as a kernel: a map/map-reduction or any
 -- parallelized loop (which includes atomic/privatized scatter-add).
+--
+-- A loop that carries a scalar reduction is never a kernel, even when the
+-- parallelizer marked it 'CFG.Parallel' (OpenMP finishes it with a
+-- @reduction@ clause). The kernel emitter runs one loop iteration per thread
+-- and passes the accumulator in as a read-only constant, so each thread's
+-- contribution would be dropped and the result would be the initial value.
 isGpuLoopSpec :: CFG.LoopSpec -> Bool
 isGpuLoopSpec spec =
-  CFG.lsRole spec `elem` [CFG.LoopMap, CFG.LoopMapReduction]
-    || (case CFG.lsExec spec of CFG.Parallel p -> not (isRMWStrategy p); _ -> False)
+  not (isScalarReductionLoop spec)
+    && ( CFG.lsRole spec `elem` [CFG.LoopMap, CFG.LoopMapReduction]
+           || (case CFG.lsExec spec of CFG.Parallel p -> not (isRMWStrategy p); _ -> False)
+       )
+
+-- | A loop whose iterations fold into one loop-carried scalar accumulator.
+isScalarReductionLoop :: CFG.LoopSpec -> Bool
+isScalarReductionLoop spec =
+  isJust (CFG.lsRed spec)
+    || CFG.lsRole spec `elem` [CFG.LoopReduction, CFG.LoopReductionWrapper]
 
 -- | GPU loops anywhere in a statement list, descending through @SIf@ guards but
 -- not into a loop's own body (that body is the kernel). Pre-order. This finds
@@ -1888,12 +1902,11 @@ isRMWStrategy p = case CFG.psStrategy p of
 -- any trailing reduce on the CPU.  The scatter is the work the benchmark
 -- measures, so we always prefer it over the (cheap, checksum-only) reduce.
 --
--- Accumulating scatters use a 32-bit atomic into the destination grid: a
--- compare-exchange loop on the float bit-pattern for floats, and an unsigned
--- 32-bit atomic add for integers (Metal provides no 64-bit atomics).  The grid
--- slot is 8 bytes with its high word zeroed, so an integer bin is exact as long
--- as it stays in [0, 2^32); the 64-bit running total is recovered by the CPU
--- reduce.  Injective ('direct') scatters need no atomics at all.
+-- Accumulating scatters use 32-bit atomics into the destination grid: a
+-- compare-exchange loop on the float bit-pattern for floats, and for integers
+-- a 64-bit add built from two 32-bit atomic adds with a carry (Metal provides
+-- no 64-bit atomic add; see 'genMSLAtomicAdd').  Injective ('direct')
+-- scatters need no atomics at all.
 isScatterLoopStmt :: CFG.Stmt -> Bool
 isScatterLoopStmt (CFG.SLoop spec _) = case CFG.lsExec spec of
   CFG.Parallel p -> case CFG.psStrategy p of
@@ -2412,20 +2425,24 @@ genMSLKernelFunction
         []    -> error "internal error: MSL kernel loop spec has no iterators"
         (i:_) -> if isMultiDim then "_flat_gid" else i
 
-      -- Decompose flat gid into individual iterators (row-major order)
-      -- iter[n-1] = _flat_gid % bound[n-1]; remaining /= bound[n-1]; ...
+      -- Bind the loop iterators from the hardware thread index. The index is
+      -- unsigned, but Hydrangea integers are signed 64-bit, so the iterators
+      -- are widened to @long@ before any arithmetic: an expression such as
+      -- @i - 3@ must go negative, not wrap around as a 32-bit unsigned value.
+      -- Multi-dimensional loops decompose the flat index in row-major order:
+      -- iter[n-1] = rem % bound[n-1]; rem /= bound[n-1]; ...
       iterDecompLines
-        | not isMultiDim = ""
+        | not isMultiDim = "    long " ++ sanitize gidVar ++ " = (long)" ++ hwGid ++ ";\n"
         | otherwise =
-            "    uint _rem = _flat_gid;\n"
+            "    long _rem = (long)" ++ hwGid ++ ";\n"
               ++ concatMap
                 ( \(it, bd) ->
-                    "    uint "
+                    "    long "
                       ++ sanitize it
-                      ++ " = _rem % (uint)("
+                      ++ " = _rem % (long)("
                       ++ genMSLIndexExpr bd
                       ++ ");\n"
-                      ++ "    _rem /= (uint)("
+                      ++ "    _rem /= (long)("
                       ++ genMSLIndexExpr bd
                       ++ ");\n"
                 )
@@ -2479,7 +2496,8 @@ genMSLKernelFunction
             ++ ")]]"
         | (v, i) <- scalarBufs
         ]
-      gidParam = "uint " ++ sanitize gidVar ++ " [[thread_position_in_grid]]"
+      hwGid = "_hyd_gid"
+      gidParam = "uint " ++ hwGid ++ " [[thread_position_in_grid]]"
 
       mslElemTy = mslElemTyOf arrayElemTys typeEnv
 
@@ -2543,8 +2561,9 @@ genMSLBody ::
   [(CVar, CVar)] ->
   [CFG.Stmt] ->
   String
-genMSLBody iter execPolicy inArrs outArrs typeEnv arrayElemTys hoistedCallMap preLoopAliases stmts =
-  let -- Collect array aliases: only from actual array variables (not scalars in inArrs)
+genMSLBody iter execPolicy inArrs outArrs typeEnv arrayElemTys hoistedCallMap preLoopAliases stmts0 =
+  let stmts = dropRedundantReductionInits Set.empty stmts0
+      -- Collect array aliases: only from actual array variables (not scalars in inArrs)
       actualArrayVars = Set.filter isArrayInEnv (inArrs `Set.union` outArrs)
       isArrayInEnv v = case Map.lookup v typeEnv of
         Just (CTArray _) -> True
@@ -2615,12 +2634,42 @@ genMSLBody iter execPolicy inArrs outArrs typeEnv arrayElemTys hoistedCallMap pr
         CFG.ParallelScatterAtomicAddFloat -> Just CTDouble
         -- The CPU parallelizer privatizes scatter accumulation (per-thread grids
         -- merged afterwards).  The GPU has no such privatization, so on Metal a
-        -- privatized-add scatter is realised with a 32-bit hardware atomic
-        -- (unsigned add for ints, float-bit-pattern compare-exchange for floats).
+        -- privatized-add scatter is realised with hardware atomics (a carried
+        -- pair of 32-bit adds for ints, float-bit-pattern compare-exchange for
+        -- floats).
         CFG.ParallelScatterPrivatizedIntAdd -> Just CTInt64
         CFG.ParallelScatterPrivatizedFloatAdd -> Just CTDouble
         _ -> Nothing
       _ -> Nothing
+
+-- | Clear the reduction spec of every loop whose accumulator already holds a
+-- value when the loop starts, so 'genMSLStmt' emits no @acc = init@ line for
+-- it. This mirrors the C backend, which initializes an accumulator only where
+-- it is first defined. Without it, a tiled reduction — a tile loop and an
+-- inner loop sharing one accumulator — would reset the sum on every tile and
+-- return only the last tile's contribution.
+dropRedundantReductionInits :: Set CVar -> [CFG.Stmt] -> [CFG.Stmt]
+dropRedundantReductionInits _ [] = []
+dropRedundantReductionInits seen (stmt : rest) =
+  let (stmt', seen') = go stmt
+   in stmt' : dropRedundantReductionInits seen' rest
+  where
+    go s = case s of
+      CFG.SAssign v _ -> (s, Set.insert v seen)
+      CFG.SLoop spec body ->
+        let accs = maybe Set.empty (Set.singleton . CFG.rsAccVar) (CFG.lsRed spec)
+            spec' = case CFG.lsRed spec of
+              Just r | CFG.rsAccVar r `Set.member` seen -> spec {CFG.lsRed = Nothing}
+              _ -> spec
+            inside = seen `Set.union` accs
+         in ( CFG.SLoop spec' (dropRedundantReductionInits inside body),
+              inside `Set.union` Set.fromList (collectAssignedVars body)
+            )
+      CFG.SIf c thn els ->
+        ( CFG.SIf c (dropRedundantReductionInits seen thn) (dropRedundantReductionInits seen els),
+          seen `Set.union` Set.fromList (collectAssignedVars thn ++ collectAssignedVars els)
+        )
+      _ -> (s, seen)
 
 -- | Emit a Metal atomic_fetch_add_explicit for a scatter add.
 genMSLAtomicAdd :: Int -> CVar -> Set CVar -> TypeEnv -> Map CVar CType -> Atom -> Atom -> Atom -> String
@@ -2665,11 +2714,36 @@ genMSLAtomicAdd depth iter inArrs typeEnv _arrayElemTys arrAtom idxAtom valAtom 
             ++ ind
             ++ "}\n"
         else
-          -- Integer atomic add.  Metal has no 64-bit atomics; the grid slot is
-          -- an 8-byte long with its high word zeroed, so we add into the low
-          -- 32 bits as unsigned.  Each bin is exact while it stays in [0, 2^32);
-          -- the 64-bit total is recovered by the CPU reduce on read-back.
-          ind ++ "atomic_fetch_add_explicit((device atomic_uint*)&" ++ arrName ++ "[" ++ idx ++ "], (uint)(" ++ val ++ "), memory_order_relaxed);\n"
+          -- Integer atomic add.  Metal has no 64-bit atomic add, so the 8-byte
+          -- slot is updated as two 32-bit words (little-endian: low word
+          -- first).  Add the value's low word, derive the carry out of it from
+          -- the word's old value, then add the value's high word plus that
+          -- carry.  Each update's carry is exact relative to the moment its
+          -- low-word add took effect, and addition commutes, so once the
+          -- kernel finishes the slot holds the exact sum modulo 2^64 —
+          -- including negative contributions and totals past 2^32.  The slot
+          -- is only read after the kernel completes, so no thread ever
+          -- observes the halves out of step.
+          ind
+            ++ "{ device atomic_uint* _ap = (device atomic_uint*)&"
+            ++ arrName
+            ++ "["
+            ++ idx
+            ++ "];\n"
+            ++ ind
+            ++ "  ulong _v = as_type<ulong>((long)("
+            ++ val
+            ++ "));\n"
+            ++ ind
+            ++ "  uint _lo = (uint)_v;\n"
+            ++ ind
+            ++ "  uint _old = atomic_fetch_add_explicit(_ap, _lo, memory_order_relaxed);\n"
+            ++ ind
+            ++ "  uint _hi = (uint)(_v >> 32) + ((_old + _lo < _old) ? 1u : 0u);\n"
+            ++ ind
+            ++ "  if (_hi != 0u) atomic_fetch_add_explicit(_ap + 1, _hi, memory_order_relaxed);\n"
+            ++ ind
+            ++ "}\n"
 
 genMSLStmt :: Int -> CVar -> Set CVar -> Set CVar -> TypeEnv -> Map CVar CType -> Map CVar CVar -> Map CVar [Atom] -> CFG.Stmt -> String
 genMSLStmt depth iter inArrs outArrs typeEnv arrayElemTys hoistedCallMap tupleDefs stmt =
@@ -2724,7 +2798,7 @@ genMSLStmt depth iter inArrs outArrs typeEnv arrayElemTys hoistedCallMap tupleDe
                     Nothing -> ""
                   loopLine =
                     ind
-                      ++ "for (uint "
+                      ++ "for (long "
                       ++ ci
                       ++ " = 0; "
                       ++ ci
@@ -2741,7 +2815,7 @@ genMSLStmt depth iter inArrs outArrs typeEnv arrayElemTys hoistedCallMap tupleDe
               let bodyLines = concatMap recurse body
                   mkLoop (ci, b) inner =
                     ind
-                      ++ "for (uint "
+                      ++ "for (long "
                       ++ sanitize ci
                       ++ " = 0; "
                       ++ sanitize ci
@@ -2817,7 +2891,7 @@ genMSLRHS assignedVar iter inArrs outArrs typeEnv arrayElemTys tupleDefs rhs = c
   RShapeLast shp ->
     genMSLAtom iter shp
   R2DToFlat i w ->
-    "((uint)(" ++ genMSLAtom iter i ++ ") * (uint)(" ++ genMSLAtom iter w ++ "))"
+    "((long)(" ++ genMSLAtom iter i ++ ") * (long)(" ++ genMSLAtom iter w ++ "))"
   RCall fn args ->
     sanitize fn ++ "(" ++ intercalate ", " (map (genMSLAtom iter) args) ++ ")"
   RPairMake ct1 ct2 a1 a2 ->
