@@ -3,7 +3,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const vscode = require("vscode");
-const { Language, Parser, Query } = require("web-tree-sitter");
+const { registerCompilerFeatures } = require("./compiler");
 
 const legend = new vscode.SemanticTokensLegend(
   [
@@ -67,10 +67,14 @@ class HydrangeaSemanticTokensProvider {
     const builder = new vscode.SemanticTokensBuilder(legend);
 
     for (const token of tokens) {
+      // The overload that takes a type by name takes a range with it.
       builder.push(
-        token.line,
-        token.startCharacter,
-        token.length,
+        new vscode.Range(
+          token.line,
+          token.startCharacter,
+          token.line,
+          token.startCharacter + token.length
+        ),
         token.type,
         token.modifiers
       );
@@ -85,6 +89,9 @@ class HydrangeaSemanticTokensProvider {
   }
 
   async initialize() {
+    // Loaded here so that checking and running work without `npm ci`.
+    const { Language, Parser, Query } = require("web-tree-sitter");
+
     await Parser.init({
       locateFile: () =>
         this.context.asAbsolutePath(
@@ -187,6 +194,8 @@ function splitCapture(document, capture, tokenInfo) {
 }
 
 function activate(context) {
+  registerCompilerFeatures(context);
+
   const provider = new HydrangeaSemanticTokensProvider(context);
 
   context.subscriptions.push(

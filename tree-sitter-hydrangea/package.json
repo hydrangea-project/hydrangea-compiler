@@ -13,12 +13,12 @@
   ],
   "scripts": {
     "generate": "tree-sitter generate",
-    "build:wasm": "tree-sitter build --wasm -o dist/tree-sitter-hydrangea.wasm .",
+    "build:wasm": "node -e \"require('fs').mkdirSync('dist', { recursive: true })\" && tree-sitter build --wasm -o dist/tree-sitter-hydrangea.wasm .",
     "test": "tree-sitter test",
     "parse:examples": "tree-sitter parse ../examples/simple.hyd ../examples/mat_mul.hyd ../examples/stencil_2d.hyd"
   },
   "devDependencies": {
-    "tree-sitter-cli": "^0.24.7"
+    "tree-sitter-cli": "^0.27.2"
   },
   "tree-sitter": [
     {

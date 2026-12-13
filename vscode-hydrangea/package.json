@@ -1,7 +1,7 @@
 {
   "name": "hydrangea-vscode",
   "displayName": "Hydrangea",
-  "description": "VS Code syntax highlighting for Hydrangea powered by tree-sitter.",
+  "description": "Syntax highlighting, error checking and running for Hydrangea.",
   "version": "0.1.0",
   "publisher": "hydrangea-project",
   "license": "BSD-3-Clause",
@@ -33,7 +33,90 @@
         ],
         "configuration": "./language-configuration.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "hydrangea.runFile",
+        "title": "Run File",
+        "category": "Hydrangea",
+        "icon": "$(play)"
+      },
+      {
+        "command": "hydrangea.checkFile",
+        "title": "Check File",
+        "category": "Hydrangea"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "hydrangea.runFile",
+          "when": "editorLangId == hydrangea"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "hydrangea.runFile",
+          "when": "editorLangId == hydrangea"
+        },
+        {
+          "command": "hydrangea.checkFile",
+          "when": "editorLangId == hydrangea"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "hydrangea",
+        "properties": {
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Hydrangea",
+      "properties": {
+        "hydrangea.compilerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to hydrangea-compiler. When empty, uses the cabal build of the enclosing checkout, then PATH."
+        },
+        "hydrangea.check.onSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check files for errors when they are opened and saved."
+        },
+        "hydrangea.run.mode": {
+          "type": "string",
+          "enum": [
+            "interpret",
+            "compile"
+          ],
+          "enumDescriptions": [
+            "Run with the interpreter. Needs no C compiler.",
+            "Compile to C and run the result. Needs a checkout and a C compiler."
+          ],
+          "default": "interpret",
+          "description": "How Run File executes a program."
+        },
+        "hydrangea.run.compilerFlags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Flags for `compile` mode, such as `--no-parallel` or `--cc=gcc-15`."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[hydrangea]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    }
   },
   "scripts": {
     "prepare:assets": "node ./scripts/prepare-assets.mjs",
@@ -44,5 +127,15 @@
   },
   "devDependencies": {
     "@vscode/vsce": "^3.6.2"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Checking and running use an installed compiler only.",
+      "restrictedConfigurations": [
+        "hydrangea.compilerPath",
+        "hydrangea.run.compilerFlags"
+      ]
+    }
   }
 }

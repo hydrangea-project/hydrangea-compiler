@@ -1635,8 +1635,10 @@ solveObl st (Obl r what path goal) = do
               IssueError
               r
               what
-              ( "counterexample: "
-                  ++ intercalate ", " [dropWhile (== '$') (viName (info v)) ++ " = " ++ show n | (v, n) <- vals]
+              ( if null vals
+                  then "this access is out of bounds for every input"
+                  else "counterexample: "
+                    ++ intercalate ", " [dropWhile (== '$') (viName (info v)) ++ " = " ++ show n | (v, n) <- vals]
               )
           ]
       | otherwise ->

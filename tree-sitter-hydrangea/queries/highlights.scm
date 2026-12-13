@@ -63,6 +63,7 @@
   "erf"
   "float_of"
   "int_of_float"
+  "proj"
   "index"
   "shape_of"
   "check_index"

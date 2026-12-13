@@ -477,8 +477,9 @@ many(p)
 
 {
 parseError :: L.RangedToken -> L.Alex a
-parseError _ = do
-  (L.AlexPn _ line column, _, _, _) <- L.alexGetInput
+parseError token = do
+  -- Report where the unexpected token starts, not where the lexer has got to.
+  let L.AlexPn _ line column = L.start (L.rtRange token)
   L.alexError $ "Parse error at line " <> show line <> ", column " <> show column
 
 lexer :: (L.RangedToken -> L.Alex a) -> L.Alex a

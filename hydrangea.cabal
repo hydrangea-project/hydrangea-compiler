@@ -85,7 +85,7 @@ library
 executable hydrangea-compiler
     import:           warnings
     main-is:          Main.hs
-    build-depends:    base  >= 4.17 && < 5, hydrangea, bytestring, pretty, directory, process, filepath, temporary
+    build-depends:    base  >= 4.17 && < 5, hydrangea, bytestring, pretty, directory, process, filepath, temporary, ansi-terminal
                     , containers
     hs-source-dirs:   app
     default-language: GHC2021
@@ -98,6 +98,7 @@ test-suite hydrangea-test
     other-modules:
          Language.Hydrangea.TestUtil
        , Language.Hydrangea.FrontendSpec
+       , Language.Hydrangea.DiagnosticsSpec
        , Language.Hydrangea.SyntaxSpec
        , Language.Hydrangea.CLISpec
        , Language.Hydrangea.LexerSpec

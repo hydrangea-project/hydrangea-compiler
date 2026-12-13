@@ -26,7 +26,17 @@ import Language.Hydrangea.CodegenC
   , defaultCodegenOptions
   )
 import Language.Hydrangea.CodegenMSL (MSLArtifacts(..), MSLOptions(..), defaultMSLOptions, codegenMSL)
-import Language.Hydrangea.ErrorFormat (formatEvalError, formatTypeError)
+import Language.Hydrangea.ErrorFormat
+  ( Diagnostic (..)
+  , Severity (..)
+  , colorizeDiagnostic
+  , diagnosticsJson
+  , formatEvalError
+  , parseErrorDiagnostic
+  , renderDiagnostic
+  , typeErrorDiagnostic
+  , warningDiagnostic
+  )
 import Language.Hydrangea.Frontend
   ( compileToCOptIOWithAllOptions
   , evalDecsFrontend
@@ -52,10 +62,11 @@ import Language.Hydrangea.Fusion (fuseDecs)
 import Language.Hydrangea.Uniquify (uniquifyDecs)
 import Language.Hydrangea.Pretty
 import Language.Hydrangea.Prune (checkKernelFused)
-import System.Environment (getArgs)
-import System.Exit (exitFailure, exitWith, ExitCode(..))
+import System.Console.ANSI (hSupportsANSI)
+import System.Environment (getArgs, lookupEnv)
+import System.Exit (exitFailure, exitSuccess, exitWith, ExitCode(..))
 import System.FilePath (replaceExtension)
-import System.IO (hPutStrLn, stderr)
+import System.IO (Handle, hPutStrLn, stderr, stdout)
 import Text.PrettyPrint.HughesPJClass
 import Text.Read (readMaybe)
 
@@ -98,6 +109,7 @@ benchmarkConfigFromFlags (Just name) benchWarmupFlag benchItersFlag = do
 usage :: String
 usage = unwords
   [ "Usage: hydrangea-compiler"
+  , "[--check [--json]]"
   , "[--print-fused]"
   , "[--print-cfg]"
   , "[--print-cfg-raw]"
@@ -134,6 +146,34 @@ usage = unwords
   , "[--no-multi-kernel]"
   , "[file]"
   ]
+
+-- | Render a diagnostic for a handle, in colour only if it is a terminal and
+-- @NO_COLOR@ is unset.
+showDiagnostic :: Handle -> Maybe FilePath -> BS.ByteString -> Diagnostic -> IO String
+showDiagnostic handle mpath input diag = do
+  ansi <- hSupportsANSI handle
+  noColor <- lookupEnv "NO_COLOR"
+  let rendered = renderDiagnostic mpath (Just input) diag
+  pure $
+    if ansi && maybe True null noColor
+      then colorizeDiagnostic (diagSeverity diag) rendered
+      else rendered
+
+-- | Parse and type-check every declaration (no @main@ is required), report
+-- all diagnostics on stdout and exit non-zero if any is an error.
+checkOnly :: Bool -> InferOptions -> Maybe FilePath -> BS.ByteString -> IO ()
+checkOnly json inferOptions mpath input = do
+  diags <- case readDecs input of
+    Left perr -> pure [parseErrorDiagnostic perr]
+    Right decs -> do
+      inferred <- runInferDecsWithOptions inferOptions decs
+      pure $ case inferred of
+        Left terr -> [typeErrorDiagnostic terr]
+        Right (_, warnings) -> map warningDiagnostic warnings
+  if json
+    then putStrLn (diagnosticsJson diags)
+    else mapM_ (\d -> showDiagnostic stdout mpath input d >>= putStrLn) diags
+  when (any ((== SevError) . diagSeverity) diags) exitFailure
 
 readInput :: [FilePath] -> IO (BS.ByteString, Maybe FilePath)
 readInput paths =
@@ -197,6 +237,12 @@ main = do
         , frontendMaterialize = "--materialize" `elem` flags
         }
   (input, mpath) <- readInput paths
+
+  when ("--json" `elem` flags && not ("--check" `elem` flags)) $
+    dieWithMessage "--json requires --check."
+  when ("--check" `elem` flags) $ do
+    checkOnly ("--json" `elem` flags) inferOptions mpath input
+    exitSuccess
 
   let ccFlag = flagValue "--cc=" flags
       cFlags = maybe [] words (flagValue "--cflags=" flags)
@@ -307,7 +353,8 @@ main = do
           Nothing -> pure ()
 
   case readDecs input of
-    Left perr -> dieWithMessage $ "Parse error: " ++ perr
+    Left perr ->
+      showDiagnostic stdout mpath input (parseErrorDiagnostic perr) >>= dieWithMessage
     Right parsedDecs -> do
       -- Metal run mode prunes to `main` like the other backends, so the harness
       -- has a single, well-defined result to compute and print. Export mode and
@@ -329,13 +376,14 @@ main = do
                 ]
           | otherwise -> dieWithMessage err
         Right pr -> pure pr
-      let reportTypeError terr = dieWithMessage (formatTypeError mpath (Just input) terr)
+      let reportTypeError terr =
+            showDiagnostic stdout mpath input (typeErrorDiagnostic terr) >>= dieWithMessage
           runCheckedInference = do
             inferred <- runInferDecsWithOptions inferOptions decs
             case inferred of
               Left terr -> reportTypeError terr
               Right (typedDecs, warnings) -> do
-                mapM_ (hPutStrLn stderr) warnings
+                mapM_ (\w -> showDiagnostic stderr mpath input (warningDiagnostic w) >>= hPutStrLn stderr) warnings
                 pure typedDecs
           ensureSelectedKernelIsFused =
             forM_ kernelFlag $ \name ->

@@ -2,22 +2,131 @@
 -- |
 -- Module: Language.Hydrangea.ErrorFormat
 --
--- Formatting helpers for type-checking and evaluation errors.
+-- Diagnostics for parse errors, type errors and warnings, rendered either for
+-- people (@file:line:col: severity: message@) or as JSON for editors.
 module Language.Hydrangea.ErrorFormat
-  ( formatTypeError
+  ( Diagnostic (..)
+  , Severity (..)
+  , typeErrorDiagnostic
+  , parseErrorDiagnostic
+  , warningDiagnostic
+  , renderDiagnostic
+  , diagnosticsJson
+  , colorizeDiagnostic
+  , formatTypeError
   , formatEvalError
   ) where
 
 import Data.ByteString.Lazy.Char8 (ByteString)
 import qualified Data.ByteString.Lazy.Char8 as BS
-import Data.List (intercalate, isPrefixOf, isSuffixOf)
+import Data.Char (isDigit, ord)
+import Data.List (intercalate, isPrefixOf, isSuffixOf, stripPrefix)
 import Language.Hydrangea.Infer (TypeError(..))
 import Language.Hydrangea.Interpreter (EvalError(..))
 import Language.Hydrangea.Lexer (AlexPosn(..), Range(..))
 import Language.Hydrangea.Predicate (Var)
 import Language.Hydrangea.Pretty ()
 import Text.PrettyPrint.HughesPJClass (render, pPrint)
+import Text.Printf (printf)
 import System.Console.ANSI
+
+data Severity = SevError | SevWarning
+  deriving (Eq, Show)
+
+-- | A compiler message.  'diagSpan' is
+-- @((line, column), (endLine, endColumn))@, one-based with an exclusive end,
+-- and is 'Nothing' when the source location is unknown.
+data Diagnostic = Diagnostic
+  { diagSeverity :: Severity
+  , diagSpan     :: Maybe ((Int, Int), (Int, Int))
+  , diagMessage  :: String
+  } deriving (Eq, Show)
+
+rangeSpan :: Range -> ((Int, Int), (Int, Int))
+rangeSpan (Range (AlexPn _ sl sc) (AlexPn _ el ec)) = ((sl, sc), (el, ec))
+
+typeErrorDiagnostic :: TypeError -> Diagnostic
+typeErrorDiagnostic err =
+  let (mr, message) = typeErrorSummary err
+  in Diagnostic SevError (rangeSpan <$> mr) message
+
+-- | Read a lexer or parser failure, which carries its position in the text
+-- as @... at line L, column C@.
+parseErrorDiagnostic :: String -> Diagnostic
+parseErrorDiagnostic raw =
+  case breakOn " at line " raw of
+    Just (what, rest)
+      | (l@(_ : _), rest') <- span isDigit rest
+      , Just rest'' <- stripPrefix ", column " rest'
+      , (c@(_ : _), _) <- span isDigit rest'' ->
+          let at = (read l, read c)
+          in Diagnostic SevError (Just (at, (fst at, snd at + 1))) (clean what)
+    _ -> Diagnostic SevError Nothing (clean raw)
+  where
+    clean m = maybe m id (stripPrefix "Error: " m)
+    breakOn _ "" = Nothing
+    breakOn sep s@(c : cs)
+      | Just rest <- stripPrefix sep s = Just ("", rest)
+      | otherwise = fmap (\(a, b) -> (c : a, b)) (breakOn sep cs)
+
+-- | Read an inference warning, which starts with @line:column: @ when its
+-- position is known.
+warningDiagnostic :: String -> Diagnostic
+warningDiagnostic raw
+  | (l@(_ : _), ':' : rest) <- span isDigit raw
+  , (c@(_ : _), ':' : ' ' : message) <- span isDigit rest =
+      let at = (read l, read c)
+      in Diagnostic SevWarning (Just (at, (fst at, snd at + 1))) message
+  | otherwise = Diagnostic SevWarning Nothing raw
+
+-- | @file:line:column: severity: message@, followed by the offending source
+-- line when the source and position are known.
+renderDiagnostic :: Maybe FilePath -> Maybe ByteString -> Diagnostic -> String
+renderDiagnostic mfile mcontent (Diagnostic sev mspan message) =
+  location ++ severityName sev ++ ": " ++ message ++ formatSnippet mspan mcontent
+  where
+    file = maybe "<input>" id mfile
+    location = case mspan of
+      Just ((l, c), _) -> file ++ ":" ++ show l ++ ":" ++ show c ++ ": "
+      Nothing -> file ++ ": "
+
+severityName :: Severity -> String
+severityName SevError = "error"
+severityName SevWarning = "warning"
+
+-- | Colour the first line of a rendered diagnostic.
+colorizeDiagnostic :: Severity -> String -> String
+colorizeDiagnostic sev text =
+  let (hdr, rest) = break (== '\n') text
+      color = if sev == SevError then Red else Yellow
+  in setSGRCode [SetColor Foreground Vivid color] ++ hdr ++ setSGRCode [Reset] ++ rest
+
+-- | A JSON array of diagnostics.  The output is pure ASCII, so it does not
+-- depend on the locale of the process that writes it.
+diagnosticsJson :: [Diagnostic] -> String
+diagnosticsJson ds = "[" ++ intercalate "," (map one ds) ++ "]"
+  where
+    one (Diagnostic sev mspan message) =
+      "{\"severity\":" ++ str (severityName sev)
+        ++ ",\"message\":" ++ str message
+        ++ maybe "" position mspan
+        ++ "}"
+    position ((l, c), (el, ec)) =
+      concat
+        [ ",\"line\":", show l, ",\"column\":", show c
+        , ",\"endLine\":", show el, ",\"endColumn\":", show ec
+        ]
+    str s = "\"" ++ concatMap escape s ++ "\""
+    escape '"' = "\\\""
+    escape '\\' = "\\\\"
+    escape '\n' = "\\n"
+    escape ch
+      | ord ch >= 32 && ord ch < 127 = [ch]
+      | ord ch < 0x10000 = unit (ord ch)
+      | otherwise =
+          let n = ord ch - 0x10000
+          in unit (0xD800 + n `div` 0x400) ++ unit (0xDC00 + n `mod` 0x400)
+    unit n = printf "\\u%04x" n
 
 typeErrorSummary :: TypeError -> (Maybe Range, String)
 typeErrorSummary err =
@@ -63,17 +172,10 @@ splitOnFirst sep s@(c:cs)
         Nothing        -> Nothing
         Just (l, r)    -> Just (c : l, r)
 
-formatHeader :: Maybe FilePath -> Maybe Range -> String -> String
-formatHeader mfile mr short =
-  case (mfile, mr) of
-    (Just file, Just (Range start _)) -> file ++ ":" ++ pos start ++ ": " ++ short
-    (Nothing, Just (Range start _)) -> "line " ++ pos start ++ ": " ++ short
-    _ -> short
-
-formatSnippet :: Maybe Range -> Maybe ByteString -> String
-formatSnippet mr mcontent =
-  case (mr, mcontent) of
-    (Just (Range (AlexPn _ sline scol) (AlexPn _ eline ecol)), Just content) ->
+formatSnippet :: Maybe ((Int, Int), (Int, Int)) -> Maybe ByteString -> String
+formatSnippet mspan mcontent =
+  case (mspan, mcontent) of
+    (Just ((sline, scol), (eline, ecol)), Just content) ->
       let ls = BS.lines content
           idx = max 0 (sline - 1)
           srcLine = if idx < length ls then BS.unpack (ls !! idx) else ""
@@ -81,16 +183,15 @@ formatSnippet mr mcontent =
           endCol = if sline == eline then max startCol ecol else length srcLine + 1
           caretLen = max 1 (endCol - startCol)
           caretLine = replicate (startCol - 1) ' ' ++ replicate caretLen '^'
-      in "\n" ++ show sline ++ " | " ++ srcLine ++ "\n" ++ "    | " ++ caretLine
+          gutter = show sline
+          pad = replicate (length gutter) ' '
+      in "\n" ++ gutter ++ " | " ++ srcLine ++ "\n" ++ pad ++ " | " ++ caretLine
     _ -> ""
 
 -- | Format a 'TypeError' with an optional filename and source snippet.
 formatTypeError :: Maybe FilePath -> Maybe ByteString -> TypeError -> String
-formatTypeError mfile mcontent err =
-  let (mr, short) = typeErrorSummary err
-      header = formatHeader mfile mr short
-      snippet = formatSnippet mr mcontent
-  in colorize header "\n" ++ snippet
+formatTypeError mfile mcontent =
+  renderDiagnostic mfile mcontent . typeErrorDiagnostic
 
 -- | Format an 'EvalError' as a short runtime error message.
 formatEvalError :: Maybe FilePath -> Maybe ByteString -> EvalError -> String
@@ -104,11 +205,3 @@ formatEvalError _ _ err =
     InvalidArrayOperation msg -> "Invalid array operation: " ++ msg
     ArityMismatch msg -> "Arity mismatch: " ++ msg
     RuntimeError msg -> "Runtime error: " ++ msg
-
--- Helpers
-pos :: AlexPosn -> String
-pos (AlexPn _ line col) = show line ++ ":" ++ show col
-
--- Colorize header using ANSI terminal codes. Uses red for error header.
-colorize :: String -> String -> String
-colorize hdr rest = setSGRCode [SetColor Foreground Vivid Red] ++ hdr ++ setSGRCode [Reset] ++ rest

@@ -11,7 +11,7 @@
       ]
     }
   },
-  "postCreateCommand": "cabal update && .devcontainer/install-hydrangea-vscode-extension.sh --prepare-only",
+  "postCreateCommand": "cabal update && cabal build && .devcontainer/install-hydrangea-vscode-extension.sh --prepare-only",
   "postAttachCommand": ".devcontainer/install-hydrangea-vscode-extension.sh",
   "remoteUser": "root"
 }

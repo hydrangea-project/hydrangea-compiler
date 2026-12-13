@@ -39,7 +39,7 @@ tokens :-
 
 -- Comments
 <0>       "(*" { nestComment `andBegin` comment }
-<0>       "*)" { \_ _ -> alexError "Error: unexpected closing comment" }
+<0>       "*)" { \(pos, _, _, _) _ -> errorAt pos "Error: unexpected closing comment" }
 <comment> "(*" { nestComment }
 <comment> "*)" { unnestComment }
 <comment> .    ;
@@ -219,14 +219,18 @@ put s' = Alex $ \s -> Right (s{alex_ust = s'}, ())
 modify :: (AlexUserState -> AlexUserState) -> Alex ()
 modify f = Alex $ \s -> Right (s{alex_ust = f (alex_ust s)}, ())
 
+errorAt :: AlexPosn -> String -> Alex a
+errorAt (AlexPn _ line column) message =
+  alexError (message ++ " at line " ++ show line ++ ", column " ++ show column)
+
 alexEOF :: Alex RangedToken
 alexEOF = do
   startCode <- alexGetStartCode
-  when (startCode == comment) $
-    alexError "Error: unclosed comment"
-  when (startCode == string) $
-    alexError "Error: unclosed string"
   (pos, _, _, _) <- alexGetInput
+  when (startCode == comment) $
+    errorAt pos "Error: unclosed comment"
+  when (startCode == string) $
+    errorAt pos "Error: unclosed string"
   pure $ RangedToken EOF (Range pos pos)
 
 -- | Half-open source range carried by lexer and parser nodes.

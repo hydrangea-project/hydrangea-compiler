@@ -2373,7 +2373,7 @@ emitWhereHyps (Just rpred) patBinds = do
   case resolveRefinePred env rpred of
     Just preds -> mapM_ emitWhereHyp preds
     Nothing    -> emitWarning $
-      "note: where clause ignored — it references names that are not "
+      "where clause ignored — it references names that are not "
       ++ "refinement-tracked parameters of the declaration"
 
 -- | Emit where-clause obligations at a call site.
@@ -2608,7 +2608,7 @@ finalizePolyWithOptions opts poly
 boundsWarning :: BoundsIssue -> String
 boundsWarning i =
   let Range (AlexPn _ line col) _ = biRange i
-   in "note: could not verify " ++ biWhat i ++ " at " ++ show line ++ ":" ++ show col
+   in show line ++ ":" ++ show col ++ ": could not verify " ++ biWhat i
         ++ " (" ++ biDetail i ++ ")"
 
 -- | Check the array accesses of a single expression, as if it were a
