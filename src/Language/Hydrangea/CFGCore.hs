@@ -20,6 +20,9 @@ module Language.Hydrangea.CFGCore
   , Redop(..)
   , CElemType(..)
   , CType(..)
+  , floatMathUnOps
+  , binOpCallName
+  , isFloatBinOp
   , elemTypeToCType
   , ctypeToElemType
   ) where
@@ -54,6 +57,10 @@ data BinOp
   | CLeF
   | CGtF
   | CGeF
+  | CAtan2  -- ^ @atan2(a, b)@; rendered as a call, not infix.
+  | CPowF   -- ^ @pow(a, b)@
+  | CMinF   -- ^ @fmin(a, b)@
+  | CMaxF   -- ^ @fmax(a, b)@
   deriving (Eq, Show)
 
 -- | Unary operators used in scalar and vector CFG expressions.
@@ -69,9 +76,34 @@ data UnOp
   | CFloorF
   | CCeilF
   | CErf
+  | CTan
+  | CAsin
+  | CAcos
+  | CAtan
+  | CTanh
   | CFloatOf
   | CIntOf
   deriving (Eq, Show)
+
+-- | Math functions of type @Float -> Float@ (excluding casts).
+floatMathUnOps :: [UnOp]
+floatMathUnOps =
+  [CSqrt, CExpF, CLog, CSin, CCos, CAbsF, CFloorF, CCeilF, CErf,
+   CTan, CAsin, CAcos, CAtan, CTanh]
+
+-- | The C/MSL function name of a binary operator written as a call
+-- (@atan2(a, b)@) rather than infix.  'Nothing' for infix operators.
+binOpCallName :: BinOp -> Maybe String
+binOpCallName op = case op of
+  CAtan2 -> Just "atan2"
+  CPowF  -> Just "pow"
+  CMinF  -> Just "fmin"
+  CMaxF  -> Just "fmax"
+  _      -> Nothing
+
+-- | Binary operators of type @Float -> Float -> Float@.
+isFloatBinOp :: BinOp -> Bool
+isFloatBinOp op = op `elem` [CAddF, CSubF, CMulF, CDivF, CAtan2, CPowF, CMinF, CMaxF]
 
 -- | Side-effect-free values referenced by CFG statements.
 data Atom

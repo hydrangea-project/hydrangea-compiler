@@ -1208,6 +1208,14 @@ spec = do
         , "             (dup (generate [4] (fn [i] => float_of i)))"
         ]
 
+    it "agrees with the interpreter on the trigonometric and binary float builtins" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let xs = generate [5] (fn [i] => 0.15 *. float_of i +. 0.05)"
+        , "let unary = map (fn x => tan x +. asin x +. acos x +. atan x +. tanh x) xs"
+        , "let binary = map (fn x => atan2 x (1.0 -. x) +. pow_f 2.0 x +. min_f x 0.3 +. max_f x 0.3) xs"
+        , "let total = foldl (fn acc x => acc +. x) 0.0 (zipwith (fn a b => a +. b) unary binary)"
+        ]
+
     it "specializes a polymorphic map-identity over a float array" $ withCC $
       checkInlineSrc $ BS.pack $ unlines
         [ "let myid a = map (fn x => x) a"
@@ -1257,6 +1265,15 @@ spec = do
         [ "let twice f x = f (f x)"
         , "let inc x = x + 1"
         , "let main = twice inc 10"
+        ]
+
+    it "applies a function parameter once, to a scalar" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let app f x : (float -> float) -> float -> float = f x"
+        , "let inc x = x +. 1.0"
+        , "let add3 a b c = a *. 100.0 +. b *. 10.0 +. c"
+        , "let a = generate [3] (fn [i] => app inc (float_of i))"
+        , "let main = generate [3] (fn [i] => app (add3 1.0 2.0) (add3 (float_of i) 5.0 6.0))"
         ]
 
     it "passes a function parameter through to zipwith" $ withCC $
@@ -1921,6 +1938,34 @@ spec = do
         , "let ys = map (scale 2.5) (generate [4] (fn [i] => float_of i))"
         , "let zs = zipwith add (generate [3] (fn [i] => i)) (generate [3] (fn [i] => i * 2))"
         , "let main = add 3 4"
+        ]
+
+    -- Each inlined call needs variables of its own: these calls of one
+    -- function overlap, and used to overwrite each other's parameters.
+    it "nests a call in a later argument of the same function" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let f a b c = a * 100 + b * 10 + c"
+        , "let main = generate [3] (fn [i] => f 1 2 (f i 5 6))"
+        ]
+
+    it "builds a record whose field comes from the same constructor" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let v3 x y z = {x = x, y = y, z = z}"
+        , "let sum3 p : {x: int, y: int, z: int} -> int = p.x + p.y + p.z"
+        , "let main = generate [3] (fn [i] => (v3 i 20 (sum3 (v3 7 8 9))).x)"
+        ]
+
+    it "keeps the results of two calls that return a parameter or a local" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let pick a b = a"
+        , "let succ_of a b = let t = a + 1 in t"
+        , "let main = generate [3] (fn [i] => pick i 2 - pick 7 3 + 100 * (succ_of i 2 - succ_of 7 3))"
+        ]
+
+    it "keeps two partial applications of one function apart" $ withCC $
+      checkInlineSrc $ BS.pack $ unlines
+        [ "let f a b c = a * 100 + b * 10 + c"
+        , "let main = generate [3] (fn [i] => let g = f 1 2 in let h = f 3 4 in g (f i 5 6) - h i)"
         ]
 
     it "truncates integer division toward zero" $ withCC $

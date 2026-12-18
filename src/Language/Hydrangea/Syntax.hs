@@ -27,6 +27,8 @@ module Language.Hydrangea.Syntax where
 import Control.Unification hiding (applyBindings, (=:=))
 import Control.Unification.IntVar
 import Data.ByteString.Lazy.Char8 (ByteString)
+import Data.ByteString.Char8 qualified as BS
+import Data.ByteString.Lazy.Char8 qualified as BSL
 import Data.Eq.Deriving
 import Data.Functor.Fixedpoint
 import Data.List (sortOn)
@@ -221,6 +223,25 @@ decPolyTy (Dec _ _ _ _ ann _) = decAnnType ann
 -- | Whether a declaration is declared regroupable.
 decRegroup :: Dec a -> Bool
 decRegroup (Dec _ _ _ _ ann _) = decAnnRegroup ann
+
+-- | Whether a top-level name is a clone made by the specialization pass
+-- ("Language.Hydrangea.Specialize"), named @f__spec_N@.  A clone has a single
+-- use, so inference keeps it monomorphic and lets that use fix its types.
+isSpecCloneName :: Var -> Bool
+isSpecCloneName v = not (BS.null (snd (BS.breakSubstring "__spec_" (BSL.toStrict v))))
+
+-- | A top-level item of a source file: a declaration, an @import "name"@
+-- of another source file, or a @type name = ty@ alias.  Imports and aliases
+-- are resolved by "Language.Hydrangea.Module" before inference, so later
+-- passes only ever see declarations.
+data TopItem a
+  = TopDec (Dec a)
+  | TopImport a ByteString
+  | TopTypeAlias a Var Type
+  deriving (Functor)
+
+deriving instance (Show a) => Show (TopItem a)
+deriving instance (Eq a) => Eq (TopItem a)
 
 -- | A single phase of a scatter chain.
 -- Each phase contributes to the same output buffer using the chain's combine function.
@@ -572,6 +593,11 @@ data UnOperator a
   | FloorF a  -- ^ Floor (@Float -> Float@).
   | CeilF a   -- ^ Ceiling (@Float -> Float@).
   | Erf a     -- ^ Error function (@Float -> Float@).
+  | Tan a     -- ^ Tangent (@Float -> Float@).
+  | Asin a    -- ^ Arc sine (@Float -> Float@).
+  | Acos a    -- ^ Arc cosine (@Float -> Float@).
+  | Atan a    -- ^ Arc tangent (@Float -> Float@).
+  | Tanh a    -- ^ Hyperbolic tangent (@Float -> Float@).
   | FloatOf a -- ^ Integer-to-float cast (@Int -> Float@).
   | IntOf a   -- ^ Float-to-integer truncation toward zero (@Float -> Int@).
   deriving (Functor, Foldable, Show, Eq, Ord)
@@ -582,7 +608,7 @@ data Operator a
   | Minus a   -- ^ Integer subtraction.
   | Times a   -- ^ Integer multiplication.
   | Divide a  -- ^ Integer division.
-  | Mod a     -- ^ Integer modulo (non-negative result; `x % m` is in [0, m) for m > 0).
+  | Mod a     -- ^ Integer remainder, truncating toward zero as in C (`(-1) % m` is -1).
   | Eq a      -- ^ Integer equality.
   | Neq a     -- ^ Integer inequality.
   | Lt a      -- ^ Integer less-than.
@@ -601,7 +627,20 @@ data Operator a
   | LeF a     -- ^ Float less-than-or-equal.
   | GtF a     -- ^ Float greater-than.
   | GeF a     -- ^ Float greater-than-or-equal.
+  | Atan2 a   -- ^ Two-argument arc tangent @atan2 y x@ (prefix form).
+  | PowF a    -- ^ Float power @pow_f x y@ (prefix form).
+  | MinF a    -- ^ Float minimum @min_f x y@ (prefix form).
+  | MaxF a    -- ^ Float maximum @max_f x y@ (prefix form).
   deriving (Functor, Foldable, Show, Eq, Ord)
+
+-- | Float builtins written in prefix form (@atan2 y x@) rather than infix.
+isPrefixOperator :: Operator a -> Bool
+isPrefixOperator op = case op of
+  Atan2 _ -> True
+  PowF _  -> True
+  MinF _  -> True
+  MaxF _  -> True
+  _       -> False
 
 -- | Patterns used for function parameters and destructuring binds.
 data Pat a

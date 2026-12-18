@@ -1,0 +1,89 @@
+(* sdf_march.hyd - a raymarched signed-distance scene.  Drag the mouse to
+   orbit the camera.
+   Run:  hydrangea-compiler --app demo/gfx/sdf_march.hyd *)
+import "gfx"
+
+(* Signed distance from p to the scene: a wobbling sphere, a rounded box and
+   a ground plane, blended smoothly. *)
+let smin a b k : float -> float -> float -> float =
+  let h = saturate (0.5 +. 0.5 *. (b -. a) /. k) in
+  mix_f b a h -. k *. h *. (1.0 -. h)
+
+let sd_box p b r : vec3 -> vec3 -> float -> float =
+  let q = sub3 (abs3 p) b in
+  length3 (max3 q 0.0) +. min_f (max_f q.x (max_f q.y q.z)) 0.0 -. r
+
+let scene t p : float -> vec3 -> float =
+  let c = vec3 (0.8 *. sin (0.7 *. t)) (0.15 *. sin (1.3 *. t)) 0.0 in
+  let sphere = distance3 p c -. 0.55 in
+  let pr = xz3 p in
+  let rq = rot2 pr (0.5 *. t) in
+  let box = sd_box (vec3 (rq.x -. 0.6) (p.y +. 0.1) rq.y) (vec3 0.35 0.35 0.35) 0.08 in
+  let ground = p.y +. 0.6 in
+  min_f (smin sphere box 0.3) ground
+
+let normal_at t p : float -> vec3 -> vec3 =
+  let e = 0.001 in
+  let d = scene t p in
+  normalize3 (vec3 (scene t (vec3 (p.x +. e) p.y p.z) -. d)
+                   (scene t (vec3 p.x (p.y +. e) p.z) -. d)
+                   (scene t (vec3 p.x p.y (p.z +. e)) -. d))
+
+(* March from ro along rd; the distance travelled, or a negative value for a miss. *)
+let march t ro rd : float -> vec3 -> vec3 -> float =
+  let st = foldl_while
+    (fn s => s.go)
+    (fn s i =>
+      let d = scene t (add3 ro (scale3 s.dist rd)) in
+      let nd = s.dist +. d in
+      {dist = nd, go = d >. 0.0005 *. nd & nd <. 20.0})
+    {dist = 0.0, go = true}
+    (fill [96] 0) in
+  if st.dist <. 20.0 then st.dist else 0.0 -. 1.0
+
+let soft_shadow t p l : float -> vec3 -> vec3 -> float =
+  let st = foldl_while
+    (fn s => s.dist <. 6.0 & s.light >. 0.001)
+    (fn s i =>
+      let d = scene t (add3 p (scale3 s.dist l)) in
+      {dist = s.dist +. max_f d 0.02, light = min_f s.light (8.0 *. d /. s.dist)})
+    {dist = 0.03, light = 1.0}
+    (fill [48] 0) in
+  saturate st.light
+
+let shade t ro rd : float -> vec3 -> vec3 -> vec3 =
+  let sky = mix3 (vec3 0.75 0.85 1.0) (vec3 0.25 0.45 0.8) (saturate rd.y) in
+  let dist = march t ro rd in
+  if dist <. 0.0 then sky else
+    let p = add3 ro (scale3 dist rd) in
+    let n = normal_at t p in
+    let l = normalize3 (vec3 0.6 0.8 0.4) in
+    let diff = max_f (dot3 n l) 0.0 *. soft_shadow t p l in
+    let spec = pow_f (max_f (dot3 (reflect3 rd n) l) 0.0) 32.0 in
+    let checker = mod_f (floor_f (2.0 *. p.x) +. floor_f (2.0 *. p.z)) 2.0 in
+    let albedo = if p.y <. 0.0 -. 0.59
+                   then mix3 (vec3 0.35 0.35 0.38) (vec3 0.7 0.7 0.72) checker
+                   else palette (vec3 0.6 0.5 0.5) (vec3 0.4 0.4 0.4) (vec3 1.0 1.0 1.0)
+                                (vec3 0.0 0.15 0.3) (0.3 *. p.y +. 0.05 *. t) in
+    let lit = add3 (scale3 (0.15 +. 0.85 *. diff) albedo) (splat3 (0.4 *. spec)) in
+    mix3 lit sky (1.0 -. expf (0.0 -. 0.004 *. dist *. dist *. dist))
+
+let view inp =
+  let w = inp.width in
+  let h = inp.height in
+  let t = inp.time in
+  (* Orbit angle follows the pointer while the button is held, else drifts. *)
+  let yaw = if inp.mouse_down
+              then 6.0 *. (inp.mouse_x /. float_of w -. 0.5)
+              else 0.2 *. t in
+  let pitch = if inp.mouse_down
+                then 0.1 +. 1.2 *. (inp.mouse_y /. float_of h)
+                else 0.35 in
+  let ro = vec3 (3.2 *. cos pitch *. sin yaw) (3.2 *. sin pitch) (3.2 *. cos pitch *. cos yaw) in
+  let fwd = normalize3 (neg3 ro) in
+  let right = normalize3 (cross3 fwd (vec3 0.0 1.0 0.0)) in
+  let up = cross3 right fwd in
+  image w h (fn frag =>
+    let uv = centered w h frag in
+    let rd = normalize3 (add3 (scale3 1.6 fwd) (add3 (scale3 uv.x right) (scale3 uv.y up))) in
+    gamma (shade t ro rd))

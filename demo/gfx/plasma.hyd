@@ -1,0 +1,17 @@
+(* plasma.hyd - a stateless colour field.
+   Run:  hydrangea-compiler --app demo/gfx/plasma.hyd
+         hydrangea-compiler --app-frames=60 --app-out=frames demo/gfx/plasma.hyd *)
+import "gfx"
+
+let view inp =
+  let w = inp.width in
+  let h = inp.height in
+  let t = inp.time in
+  image w h (fn frag =>
+    let p = scale2 3.0 (centered w h frag) in
+    let v = sin (p.x +. t)
+            +. sin (0.5 *. (p.y +. t))
+            +. sin (0.5 *. (p.x +. p.y +. t))
+            +. sin (length2 (add2 p (vec2 (2.0 *. sin (0.3 *. t)) (2.0 *. cos (0.5 *. t)))) +. t) in
+    palette (vec3 0.5 0.5 0.5) (vec3 0.5 0.5 0.5) (vec3 1.0 1.0 1.0) (vec3 0.0 0.33 0.67)
+            (0.25 *. v +. 0.1 *. t))

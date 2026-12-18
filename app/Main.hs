@@ -9,17 +9,23 @@
 -- backend to compile and run generated artifacts.
 module Main where
 
-import CBackend (compileAndRunC)
+import CBackend (AppHost (..), compileAndRunC, compileApp)
+import Language.Hydrangea.App (AppError (..), AppShape (..), prepareApp)
+import System.Directory (createDirectoryIfMissing)
 import Language.Hydrangea.MetalBackend (compileAndRunMetal)
 import Control.Monad (forM_, when)
 import Data.ByteString.Lazy.Char8 (unpack)
 import Data.ByteString.Lazy.Char8 qualified as BS
 import Data.List (find, isPrefixOf)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
+import Language.Hydrangea.Lexer (Range)
+import Language.Hydrangea.Module (loadModuleSource)
+import Language.Hydrangea.Syntax (Dec)
 import Language.Hydrangea.CLI (allTopLevelProcsFlag, mainFlag, selectProgramDecs)
 import Language.Hydrangea.CodegenC
-  ( BenchmarkConfig(..)
+  ( AppGlue(..)
+  , BenchmarkConfig(..)
   , CodegenArtifacts(..)
   , CodegenOptions(..)
   , codegenProgramWithOptionsPrune
@@ -48,7 +54,6 @@ import Language.Hydrangea.Frontend
   , lowerToCFGWithTypesWithOptions
   , optimizeCFGWithPipelineOptions
   , optimizeMetalCFGWithTiling
-  , readDecs
   )
 import Language.Hydrangea.CFGPipeline
   ( PipelineOptions(..)
@@ -65,7 +70,7 @@ import Language.Hydrangea.Prune (checkKernelFused)
 import System.Console.ANSI (hSupportsANSI)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure, exitSuccess, exitWith, ExitCode(..))
-import System.FilePath (replaceExtension)
+import System.FilePath (replaceExtension, takeBaseName)
 import System.IO (Handle, hPutStrLn, stderr, stdout)
 import Text.PrettyPrint.HughesPJClass
 import Text.Read (readMaybe)
@@ -144,6 +149,10 @@ usage = unwords
   , "[--output-metal=<file>]"
   , "[--keep-metal]"
   , "[--no-multi-kernel]"
+  , "[--app | --app-frames=<n> [--app-out=<dir>] [--app-every=<k>] [--mouse=<x>,<y>]]"
+  , "[--size=<w>x<h>]"
+  , "[--scale=<k>]"
+  , "[--app-exe=<path>]"
   , "[file]"
   ]
 
@@ -163,7 +172,8 @@ showDiagnostic handle mpath input diag = do
 -- all diagnostics on stdout and exit non-zero if any is an error.
 checkOnly :: Bool -> InferOptions -> Maybe FilePath -> BS.ByteString -> IO ()
 checkOnly json inferOptions mpath input = do
-  diags <- case readDecs input of
+  loaded <- loadDecs mpath input
+  diags <- case loaded of
     Left perr -> pure [parseErrorDiagnostic perr]
     Right decs -> do
       inferred <- runInferDecsWithOptions inferOptions decs
@@ -174,6 +184,11 @@ checkOnly json inferOptions mpath input = do
     then putStrLn (diagnosticsJson diags)
     else mapM_ (\d -> showDiagnostic stdout mpath input d >>= putStrLn) diags
   when (any ((== SevError) . diagSeverity) diags) exitFailure
+
+-- | Parse the input and everything it imports (see "Language.Hydrangea.Module").
+-- Input read from stdin resolves its imports from the working directory.
+loadDecs :: Maybe FilePath -> BS.ByteString -> IO (Either String [Dec Range])
+loadDecs mpath input = loadModuleSource (fromMaybe "<stdin>" mpath) input
 
 readInput :: [FilePath] -> IO (BS.ByteString, Maybe FilePath)
 readInput paths =
@@ -221,6 +236,8 @@ main = do
       outputMetalFile = flagValue "--output-metal=" flags
       keepMetal = "--keep-metal" `elem` flags
       noMultiKernel = "--no-multi-kernel" `elem` flags
+      appFramesFlag = flagValue "--app-frames=" flags
+      appMode = "--app" `elem` flags || isJust appFramesFlag
   simdWidth <- resolveOrDie (parseSimdWidth simdWidthFlag)
   benchmarkConfig <- resolveOrDie (benchmarkConfigFromFlags benchmarkFlag benchWarmupFlag benchItersFlag)
   let inferOptions = defaultInferOptions {inferSolveRefinements = solveRefinements}
@@ -352,10 +369,57 @@ main = do
             putStrLn $ "Wrote header to " ++ headerPath
           Nothing -> pure ()
 
-  case readDecs input of
+  loaded <- loadDecs mpath input
+  case loaded of
     Left perr ->
       showDiagnostic stdout mpath input (parseErrorDiagnostic perr) >>= dieWithMessage
     Right parsedDecs -> do
+      when appMode $ do
+        let reportTypeError' terr =
+              showDiagnostic stdout mpath input (typeErrorDiagnostic terr) >>= dieWithMessage
+        when useMetal $ dieWithMessage "--app does not support --metal yet."
+        prepared <- prepareApp inferOptions parsedDecs
+        (appDecs, shape) <- case prepared of
+          Left (AppTypeError terr) -> reportTypeError' terr
+          Left (AppError msg) -> dieWithMessage ("not an app: " ++ msg)
+          Right r -> pure r
+        checked <- runInferDecsWithOptions inferOptions appDecs
+        case checked of
+          Left terr -> reportTypeError' terr
+          Right (_, warnings) ->
+            mapM_ (\w -> showDiagnostic stderr mpath input (warningDiagnostic w) >>= hPutStrLn stderr) warnings
+        prog <- inferAndLowerToCFGWithFrontendOptions frontendOptions inferOptions appDecs
+        let optimized = optimizeCFGWithPipelineOptions pipelineOptions prog
+            appOpts = defaultCodegenOptions
+              { codegenEmitMain = False
+              , codegenApp = Just (AppGlue (appStateful shape) (appHasStep shape))
+              , codegenSimdWidth = simdWidth
+              , codegenGuardBounds = not ("--no-guard-bounds" `elem` flags)
+              }
+        -- Prune procs fusion has inlined away (higher-order helpers such as
+        -- gfx's `image` cannot be emitted as C functions on their own).
+        artifacts <- resolveOrDie (codegenProgramWithOptionsPrune appOpts True optimized)
+        case outputCFile of
+          Just outPath -> writeGeneratedC outPath (codegenSource artifacts) >> exitSuccess
+          Nothing -> pure ()
+        let sizeArgs = maybe [] (\v -> ["--size=" ++ v]) (flagValue "--size=" flags)
+            (host, runArgs) = case appFramesFlag of
+              Just n ->
+                ( HostHeadless
+                , ["--frames=" ++ n, "--out=" ++ appOutDir]
+                    ++ sizeArgs
+                    ++ maybe [] (\v -> ["--mouse=" ++ v]) (flagValue "--mouse=" flags)
+                    ++ maybe [] (\v -> ["--every=" ++ v]) (flagValue "--app-every=" flags) )
+              Nothing ->
+                ( HostWindow
+                , sizeArgs
+                    ++ maybe [] (\v -> ["--scale=" ++ v]) (flagValue "--scale=" flags)
+                    ++ ["--title=" ++ maybe "Hydrangea" takeBaseName mpath] )
+            appOutDir = maybe "." id (flagValue "--app-out=" flags)
+        when (host == HostHeadless) $ createDirectoryIfMissing True appOutDir
+        ec <- compileApp ccFlag cFlags (codegenSource artifacts) host parallel compileOnly
+                (flagValue "--app-exe=" flags) runArgs
+        exitWith ec
       -- Metal run mode prunes to `main` like the other backends, so the harness
       -- has a single, well-defined result to compute and print. Export mode and
       -- explicit --metal-kernel selection name their own kernel, so they keep all

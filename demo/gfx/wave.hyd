@@ -1,0 +1,42 @@
+(* wave.hyd - the 2-D wave equation.  Hold the mouse button to drive a
+   source under the pointer; waves reflect off the walls and slowly fade.
+   Press R to clear the pool.
+   Run:  hydrangea-compiler --app --scale=2 demo/gfx/wave.hyd *)
+import "gfx"
+
+let n = 256
+let c2 = 0.16      (* (c dt / dx)^2, stable below 0.5 in 2-D *)
+let decay = 0.998  (* energy kept per step *)
+
+let clampi x : int -> int = if x < 0 then 0 else if x >= n then n - 1 else x
+
+(* One leapfrog step with clamped (reflecting) edges, plus a Gaussian source
+   at (si, sj) of the given strength. *)
+let wave_step prev curr si sj strength =
+  generate [n, n] (fn [i, j] =>
+    let u = index [i, j] curr in
+    let lap = index [clampi (i - 1), j] curr +. index [clampi (i + 1), j] curr
+           +. index [i, clampi (j - 1)] curr +. index [i, clampi (j + 1)] curr
+           -. 4.0 *. u in
+    let di = float_of (i - si) in
+    let dj = float_of (j - sj) in
+    let src = strength *. expf (0.0 -. (di *. di +. dj *. dj) /. 18.0) in
+    decay *. (2.0 *. u -. index [i, j] prev) +. c2 *. lap +. src)
+
+let init inp = {prev = fill [n, n] 0.0, curr = fill [n, n] 0.0}
+
+(* Two steps per frame: (prev, curr) -> (curr, a) -> (a, b). *)
+let step inp st =
+  let si = int_of_float (inp.mouse_y *. float_of n /. float_of inp.height) in
+  let sj = int_of_float (inp.mouse_x *. float_of n /. float_of inp.width) in
+  let strength = if inp.mouse_down then 0.02 *. sin (12.0 *. inp.time) else 0.0 in
+  let a = wave_step st.prev st.curr si sj strength in
+  let b = wave_step st.curr a si sj strength in
+  {prev = a, curr = b}
+
+let view inp st =
+  render n n (fn i j =>
+    let u = index [i, j] st.curr in
+    let gy = index [clampi (i + 1), j] st.curr -. index [clampi (i - 1), j] st.curr in
+    let shade = 1.0 +. 6.0 *. gy in
+    scale3 (saturate shade) (diverging 0.25 u))

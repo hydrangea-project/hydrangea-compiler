@@ -27,6 +27,7 @@ module Language.Hydrangea.CodegenC
     isFloatArithBinOp,
     isMathFloatOp,
     ExportSpec (..),
+    AppGlue (..),
     resolveExportSpec,
     sanitizeExportName,
   )
@@ -42,7 +43,7 @@ import Data.Set (Set)
 import Data.Set qualified as S
 import Language.Hydrangea.CFG qualified as CFG
 import Language.Hydrangea.CFGAnalysis (definedVarsStmts, usedVarsAtom, usedVarsStmts)
-import Language.Hydrangea.CFGCore (Atom (..), BinOp (..), CElemType (..), CType (..), CVar, RHS (..), Redop (..), UnOp (..), ctypeToElemType, elemTypeToCType)
+import Language.Hydrangea.CFGCore (Atom (..), BinOp (..), CElemType (..), CType (..), CVar, RHS (..), Redop (..), UnOp (..), binOpCallName, ctypeToElemType, elemTypeToCType, floatMathUnOps, isFloatBinOp)
 import Language.Hydrangea.CFGTyping (CallParamTypes, TypeEnv, buildCallParamTypes, inferProgramReturnTypes, recoverProcTypeEnv)
 import Language.Hydrangea.GuardBounds qualified as GB
 import Language.Hydrangea.Ownership (OwnershipResult (..), insertOwnership)
@@ -66,7 +67,18 @@ data CodegenOptions = CodegenOptions
     codegenUseFloat :: Bool,
     -- | Run guard-limited loops over only the iterations their guard can
     -- admit (see "Language.Hydrangea.GuardBounds").
-    codegenGuardBounds :: Bool
+    codegenGuardBounds :: Bool,
+    -- | Emit the interactive-app glue (@hyd_app_*@, see @runtime/hyd_app.h@)
+    -- around the wrapper procs that "Language.Hydrangea.App" adds.
+    codegenApp :: Maybe AppGlue
+  }
+  deriving (Eq, Show)
+
+-- | Which app wrappers the program defines: @__app_view@ always,
+-- @__app_init@ when stateful, @__app_step@ when it also has a step.
+data AppGlue = AppGlue
+  { appGlueStateful :: Bool,
+    appGlueHasStep :: Bool
   }
   deriving (Eq, Show)
 
@@ -89,7 +101,8 @@ defaultCodegenOptions =
       codegenBenchmark = Nothing,
       codegenSimdWidth = defaultVectorWidth,
       codegenUseFloat = False,
-      codegenGuardBounds = True
+      codegenGuardBounds = True,
+      codegenApp = Nothing
     }
 
 data ExportSpec = ExportSpec
@@ -178,8 +191,10 @@ pruneProgram _ False prog = prog
 pruneProgram opts True prog@(CFG.Program procs) =
   if usesApply then prog else CFG.Program keptProcs
   where
-    -- detect any use of the dynamic apply operator; if present, skip pruning
-    usesApply = any procUsesApply procs
+    -- A reachable use of the dynamic apply operator may call any proc, so
+    -- then nothing is pruned.  A use in an unreachable proc (a higher-order
+    -- helper inlined at all its call sites) does not count.
+    usesApply = any procUsesApply keptProcs
     procNames = S.fromList [CFG.procName p | p <- procs]
 
     procUsesApply (CFG.Proc {CFG.procBody = body}) = any stmtUsesApply body
@@ -214,6 +229,9 @@ pruneProgram opts True prog@(CFG.Program procs) =
           ( [if codegenEmitMain opts then Just "main" else Nothing]
               ++ [codegenExportKernel opts]
               ++ [bcKernelName <$> codegenBenchmark opts]
+              ++ (case codegenApp opts of
+                    Nothing -> []
+                    Just _ -> map Just ["__app_init", "__app_step", "__app_view"])
           )
     explicitRoots = explicitRootCandidates `S.intersection` procNames
     rootNames
@@ -316,6 +334,7 @@ genProgram opts prog0@(CFG.Program procs0) = do
                 then text ("static hyd_array_t* __bench_cache_" ++ kCName ++ " = NULL;") $$ text ""
                 else empty
   exportSpec <- traverse (resolveExportSpec retKinds retTypes callParamTypes procs) (codegenExportKernel opts)
+  appGlueDoc <- traverse (genAppGlue retKinds retTypes callParamTypes procs) (codegenApp opts)
   -- Validate benchmark kernel existence when requested.
   () <- case mBench of
     Just bc ->
@@ -345,6 +364,7 @@ genProgram opts prog0@(CFG.Program procs0) = do
           $$ benchCacheGlobal
           $$ vcat (punctuate (text "") (map (genProc opts retKinds retTypes callParamTypes) procs))
           $$ maybe empty (\spec -> text "" $$ genExportWrapper spec) exportSpec
+          $$ maybe empty (text "" $$) appGlueDoc
           $$ if codegenEmitMain opts
             then text "" $$ genMain mBench retKinds retTypes procs
             else empty
@@ -379,6 +399,137 @@ resolveExportSpec retKinds retTypes callParamTypes procs kernelName =
                 exportReturnType = procReturnTypeName retKinds retTypes (CFG.procName proc),
                 exportParams = params
               }
+
+-- | The C glue of an interactive app: the fixed ABI of @runtime/hyd_app.h@
+-- over the @__app_init@ / @__app_step@ / @__app_view@ wrapper procs.
+--
+-- The wrappers take the full host input record as their first parameter;
+-- the glue fills it from the host's 'hyd_app_input_t'.  A stateful app's
+-- state lives in a malloc'd box between frames.  Wrapper parameters are
+-- borrowed and results owned (see "Language.Hydrangea.Ownership"), so the
+-- host releases the old state after a step and the glue releases each
+-- framebuffer once it has copied it into the host's pixel buffer.
+genAppGlue :: Map CVar VarKind -> Map CVar CType -> CallParamTypes -> [CFG.Proc] -> AppGlue -> Either String Doc
+genAppGlue retKinds retTypes callParamTypes procs glue = do
+  viewProc <- findProc "__app_view"
+  inputFields <- case CFG.procParams viewProc of
+    p : _ ->
+      let typeEnv = recoverProcTypeEnv retTypes callParamTypes viewProc
+          (_, _, _, recordVarsTE, _, _) = typeEnvToVarSets typeEnv
+       in case Map.lookup p recordVarsTE of
+            Just fields -> Right fields
+            Nothing -> Left "internal error: the app input parameter is not a record"
+    [] -> Left "internal error: __app_view has no input parameter"
+  let stateful = appGlueStateful glue
+      hasStep = appGlueHasStep glue
+      inputTy = recordStructName inputFields
+      viewRet = procReturnTypeName retKinds retTypes "__app_view"
+  _ <- if viewRet == "hyd_array_t*" then Right () else Left ("internal error: __app_view returns " ++ viewRet)
+  stateTy <- if stateful then Just <$> stateCType "__app_init" else Right Nothing
+  _ <- if hasStep then () <$ findProc "__app_step" else Right ()
+  let inputFn =
+        text ("static " ++ inputTy ++ " hyd_app__input(const hyd_app_input_t* in) {")
+          $$ nest 4 (text (inputTy ++ " r;")
+                     $$ vcat [ text ("r." ++ sanitizeFieldName f ++ " = (" ++ cTypeName cty ++ ")in->" ++ BS.unpack f ++ ";")
+                             | (f, cty) <- inputFields ]
+                     $$ text "return r;")
+          $$ text "}"
+      flags =
+        text ("const int hyd_app_stateful = " ++ (if stateful then "1" else "0") ++ ";")
+          $$ text ("const int hyd_app_has_step = " ++ (if hasStep then "1" else "0") ++ ";")
+      copyFrame =
+        vcat (map text
+          [ "static void hyd_app__copy_frame(hyd_array_t* fb, hyd_app_frame_t* out) {"
+          , "    int64_t h = fb->shape.elems[0], w = fb->shape.elems[1];"
+          , "    size_t n = (size_t)(h * w);"
+          , "    if (n > out->capacity) {"
+          , "        out->pixels = (uint32_t*)realloc(out->pixels, n * sizeof(uint32_t));"
+          , "        out->capacity = n;"
+          , "    }"
+          , "    out->width = w;"
+          , "    out->height = h;"
+          , "    const int64_t* src = (const int64_t*)fb->data;"
+          , "    uint32_t* dst = out->pixels;"
+          , "#ifdef _OPENMP"
+          , "    #pragma omp parallel for"
+          , "#endif"
+          , "    for (int64_t i = 0; i < (int64_t)n; i++) dst[i] = (uint32_t)src[i];"
+          , "}"
+          ])
+      body = case stateTy of
+        Nothing ->
+          vcat (map text
+            [ "void* hyd_app_init(const hyd_app_input_t* in) { (void)in; return NULL; }"
+            , "void* hyd_app_step(const hyd_app_input_t* in, void* state) { (void)in; return state; }"
+            , "void hyd_app_view(const hyd_app_input_t* in, void* state, hyd_app_frame_t* out) {"
+            , "    (void)state;"
+            , "    hyd_array_t* fb = __app_view(hyd_app__input(in));"
+            , "    hyd_app__copy_frame(fb, out);"
+            , "    hyd_array_free(fb);"
+            , "}"
+            , "void hyd_app_release(void* state) { (void)state; }"
+            ])
+        Just sty ->
+          let sName = cTypeName sty
+           in vcat (map text (
+                [ "typedef struct { " ++ sName ++ " s; } hyd_app__box_t;"
+                , "static void* hyd_app__box(" ++ sName ++ " s) {"
+                , "    hyd_app__box_t* b = (hyd_app__box_t*)malloc(sizeof(hyd_app__box_t));"
+                , "    b->s = s;"
+                , "    return b;"
+                , "}"
+                , "void* hyd_app_init(const hyd_app_input_t* in) {"
+                , "    return hyd_app__box(__app_init(hyd_app__input(in)));"
+                , "}"
+                , "void* hyd_app_step(const hyd_app_input_t* in, void* state) {"
+                ] ++
+                (if hasStep
+                   then [ "    return hyd_app__box(__app_step(hyd_app__input(in), ((hyd_app__box_t*)state)->s));" ]
+                   else [ "    (void)in;", "    return state;" ]) ++
+                [ "}"
+                , "void hyd_app_view(const hyd_app_input_t* in, void* state, hyd_app_frame_t* out) {"
+                , "    hyd_array_t* fb = __app_view(hyd_app__input(in), ((hyd_app__box_t*)state)->s);"
+                , "    hyd_app__copy_frame(fb, out);"
+                , "    hyd_array_free(fb);"
+                , "}"
+                , "void hyd_app_release(void* state) {"
+                , "    if (!state) return;"
+                , "    hyd_app__box_t* b = (hyd_app__box_t*)state;"
+                ] ++ map ("    " ++) (releaseValue "b->s" sty) ++
+                [ "    free(b);"
+                , "}"
+                ]))
+  pure $
+    text "/* ---- interactive app glue (runtime/hyd_app.h) ---- */"
+      $$ text "#include \"hyd_app.h\""
+      $$ text "#include <stdlib.h>"
+      $$ flags
+      $$ inputFn
+      $$ copyFrame
+      $$ body
+  where
+    findProc name =
+      case [p | p <- procs, CFG.procName p == name] of
+        p : _ -> Right p
+        [] -> Left ("internal error: the app wrapper " ++ BS.unpack name ++ " was not generated")
+    stateCType name =
+      case Map.lookup name retTypes of
+        Just cty -> Right cty
+        Nothing -> case Map.findWithDefault KScalar name retKinds of
+          KArray -> Right (CTArray CTInt64)
+          KFloatArray -> Right (CTArray CTDouble)
+          KPair ct1 ct2 -> Right (CTPair (elemTypeToCType ct1) (elemTypeToCType ct2))
+          KRecord fields -> Right (CTRecord fields)
+          KFloat -> Right CTDouble
+          KTuple -> Right CTTuple
+          KScalar -> Right CTInt64
+    -- Statements that release every array a value of the type holds.
+    releaseValue :: String -> CType -> [String]
+    releaseValue lhs cty = case cty of
+      CTArray _ -> ["hyd_array_free(" ++ lhs ++ ");"]
+      CTPair a b -> releaseValue (lhs ++ ".fst") a ++ releaseValue (lhs ++ ".snd") b
+      CTRecord fields -> concat [releaseValue (lhs ++ "." ++ sanitizeFieldName f) fty | (f, fty) <- fields]
+      _ -> []
 
 procReturnTypeName :: Map CVar VarKind -> Map CVar CType -> CVar -> String
 procReturnTypeName retKinds retTypes name =
@@ -1773,7 +1924,7 @@ hasMathOp = any go
     rhsHasMath (RUnOp op _) = isMathOp op
     rhsHasMath _ = False
     atomHasMath _ = False
-    isMathOp op = op `elem` [CSqrt, CExpF, CLog, CSin, CCos, CAbsF, CFloorF, CCeilF, CErf]
+    isMathOp op = op `elem` floatMathUnOps
 
 findReturnVar :: [CFG.Stmt] -> Maybe CVar
 findReturnVar [] = Nothing
@@ -1857,15 +2008,11 @@ pairVarsStmt known st = case st of
   _ -> known
 
 isFloatArithBinOp :: BinOp -> Bool
-isFloatArithBinOp CAddF = True
-isFloatArithBinOp CSubF = True
-isFloatArithBinOp CMulF = True
-isFloatArithBinOp CDivF = True
-isFloatArithBinOp _ = False
+isFloatArithBinOp = isFloatBinOp
 
 -- | Returns True for UnOps whose result type is always Float (math functions).
 isMathFloatOp :: UnOp -> Bool
-isMathFloatOp op = op `elem` [CSqrt, CExpF, CLog, CSin, CCos, CAbsF, CFloorF, CCeilF, CErf, CFloatOf]
+isMathFloatOp op = op `elem` (CFloatOf : floatMathUnOps)
 
 -- | Collect variable names from an atom (empty for literals).
 atomVars :: Atom -> Set CVar
@@ -1917,7 +2064,7 @@ classifyVarKinds retKinds stmts = fixpoint S.empty (initFloatArrays stmts)
                 | isFloatArithBinOp op ->
                     atomVars a1 `S.union` atomVars a2
               RUnOp op a
-                | op `elem` [CSqrt, CExpF, CLog, CSin, CCos, CAbsF, CFloorF, CCeilF, CErf, CIntOf] ->
+                | op `elem` (CIntOf : floatMathUnOps) ->
                     atomVars a
               RUnOp CNeg a | isFloatAtom fv a -> atomVars a
               _ -> S.empty
@@ -2344,7 +2491,9 @@ collectTupleDefs = foldMap go
 
 genRHS :: Map CVar CType -> Set CVar -> Maybe Int -> Map CVar [Atom] -> RHS -> Doc
 genRHS _ _ _ _ (RAtom a) = genAtom a
-genRHS _ _ _ _ (RBinOp op a1 a2) = parens (genAtom a1 <+> genBinOp op <+> genAtom a2)
+genRHS _ _ _ _ (RBinOp op a1 a2)
+  | Just fn <- binOpCallName op = text fn <> parens (genAtom a1 <> comma <+> genAtom a2)
+  | otherwise = parens (genAtom a1 <+> genBinOp op <+> genAtom a2)
 genRHS _ _ _ _ (RUnOp op a) = case op of
   CNot -> parens (text "!" <> genAtom a)
   CNeg -> parens (text "-" <> genAtom a)
@@ -2544,6 +2693,9 @@ genBinOp CLtF = text "<"
 genBinOp CLeF = text "<="
 genBinOp CGtF = text ">"
 genBinOp CGeF = text ">="
+genBinOp op = case binOpCallName op of
+  Just fn -> text fn
+  Nothing -> error ("internal error: genBinOp: " ++ show op)
 
 genVecBinOp :: BinOp -> Doc
 genVecBinOp CAdd = text "add"
@@ -2575,6 +2727,11 @@ genUnOp CAbsF = text "fabs"
 genUnOp CFloorF = text "floor"
 genUnOp CCeilF = text "ceil"
 genUnOp CErf = text "erf"
+genUnOp CTan = text "tan"
+genUnOp CAsin = text "asin"
+genUnOp CAcos = text "acos"
+genUnOp CAtan = text "atan"
+genUnOp CTanh = text "tanh"
 genUnOp CFloatOf = text "(double)"
 genUnOp CIntOf = text "(int64_t)"
 

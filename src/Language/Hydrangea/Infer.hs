@@ -147,6 +147,14 @@ data InferState = InferState
     --   let bindings).  Resolved with 'applyBindings' at the end of inference
     --   by 'runInferDecsBinderTypes' to recover concrete per-binder types for
     --   the monomorphization pass.  Names are assumed globally unique.
+  , pendingFields :: Map IntVar [(Var, UType, Range)]
+    -- ^ Flexible records (as in Standard ML): fields projected from a value
+    --   whose type is still an unresolved variable.  Each entry says the
+    --   variable must become a record with at least these fields.  Entries
+    --   are checked whenever the variable is resolved ('resolvePending'),
+    --   are never generalized, and default to the closed record of exactly
+    --   these fields at the end of the enclosing top-level declaration
+    --   ('defaultPending').
   }
 
 -- | Initial inference state.
@@ -159,6 +167,7 @@ initInferState = InferState
   , defBodyEnv     = M.empty
   , wherePrecondEnv = M.empty
   , inferBinderRaw = M.empty
+  , pendingFields  = M.empty
   }
 
 -- | Record the (unresolved) unification type bound to a value binder so that
@@ -371,14 +380,61 @@ skolemize (Forall xs _ uty) = do
 mkVarName :: ByteString -> IntVar -> Var
 mkVarName nm (IntVar v) = nm `BS.append` BS.pack (show (v + (maxBound :: Int) + 1))
 
+-- | Check every flexible record whose variable has since been resolved.  A
+-- variable resolved to a record must have each pending field, at the pending
+-- type; a variable merged with another moves its fields there; a variable
+-- resolved to anything else is a type error.
+resolvePending :: Infer ()
+resolvePending = do
+  pending <- gets pendingFields
+  unless (M.null pending) $ do
+    modify' $ \s -> s { pendingFields = M.empty }
+    forM_ (M.toList pending) $ \(v, fields) -> do
+      ty <- applyBindings (UVar v)
+      case stripRefineTop ty of
+        UVar w -> forM_ (reverse fields) $ \(f, t, r) -> do
+          cur <- gets pendingFields
+          let known = M.findWithDefault [] w cur
+          case [t' | (f', t', _) <- known, f' == f] of
+            t' : _ -> void (wrange r (t =:= t'))
+            [] -> modify' $ \s -> s { pendingFields = M.insert w ((f, t, r) : known) (pendingFields s) }
+        UTyRecord recFields -> forM_ fields $ \(f, t, r) ->
+          case lookup f recFields of
+            Just t' -> void (wrange r (t =:= t'))
+            Nothing -> throwError (MissingRecordField (Just r) f)
+        _ -> forM_ (take 1 fields) $ \(f, t, r) ->
+          void (wrange r (ty =:= uTyRecord [(f, t)]))
+
+-- | Close every flexible record still unresolved: it becomes the record of
+-- exactly the fields projected from it.
+defaultPending :: Infer ()
+defaultPending = do
+  resolvePending
+  pending <- gets pendingFields
+  modify' $ \s -> s { pendingFields = M.empty }
+  forM_ (M.toList pending) $ \(v, fields) ->
+    void (UVar v =:= uTyRecord [(f, t) | (f, t, _) <- reverse fields])
+
+-- | Free variables of flexible records not yet settled.  They are kept out
+-- of generalization: a scheme cannot say "some record with field x".
+pendingFreeVars :: Infer (Set (Either Var IntVar))
+pendingFreeVars = do
+  resolvePending
+  pending <- gets pendingFields
+  fvs <- forM (M.toList pending) $ \(v, fields) -> do
+    inner <- mapM (\(_, t, _) -> applyBindings t >>= freeVars) fields
+    pure (S.insert (Right v) (S.unions inner))
+  pure (S.unions fvs)
+
 -- | Generalize the free variables of a type that are not free in the current context.
 generalize :: UType -> Infer UPolytype
 generalize uty = do
+  flexFvs <- pendingFreeVars
   uty' <- applyBindings uty
   ctx <- ask
   tmfvs <- freeVars uty'
   ctxfvs <- freeVars ctx
-  let fvs = S.toList $ tmfvs \\ ctxfvs
+  let fvs = S.toList $ (tmfvs \\ ctxfvs) \\ flexFvs
       xs = map (either id (mkVarName "a")) fvs
   return $ Forall xs [] (substU (M.fromList (zip fvs (map UTyVar xs))) uty')
 
@@ -1144,12 +1200,23 @@ infer (EProj r i e) = do
   projectTupleType r i t1
 infer (ERecordProj r e field) = do
   recTy <- infer e
+  resolvePending
   recTy' <- applyBindings recTy
   case stripRefineTop recTy' of
     UTyRecord fields ->
       case lookup field fields of
         Just fieldTy -> applyBindings fieldTy
         Nothing -> throwError $ MissingRecordField (Just r) field
+    UVar v -> do
+      -- Flexible record: remember the field and settle the record type later.
+      pending <- gets pendingFields
+      let known = M.findWithDefault [] v pending
+      case [t | (f, t, _) <- known, f == field] of
+        t : _ -> applyBindings t
+        [] -> do
+          fieldTy <- fresh
+          modify' $ \s -> s { pendingFields = M.insert v ((field, fieldTy, r) : known) (pendingFields s) }
+          pure fieldTy
     _ -> do
       fieldTy <- fresh
       _ <- wrange r $ recTy =:= uTyRecord [(field, fieldTy)]
@@ -1166,6 +1233,8 @@ infer (EBinOp _ e1 op e2) = case op of
   EqF _     -> ff UTyBool;  NeqF _    -> ff UTyBool
   LtF _     -> ff UTyBool;  LeF _     -> ff UTyBool
   GtF _     -> ff UTyBool;  GeF _     -> ff UTyBool
+  Atan2 _   -> ff UTyFloat; PowF _    -> ff UTyFloat
+  MinF _    -> ff UTyFloat; MaxF _    -> ff UTyFloat
   where
     ii res = check e1 UTyInt   >> check e2 UTyInt   >> return res
     ff res = check e1 UTyFloat >> check e2 UTyFloat >> return res
@@ -1184,6 +1253,11 @@ infer (EUnOp r uop e) =
     FloorF _  -> check e UTyFloat >> return UTyFloat
     CeilF  _  -> check e UTyFloat >> return UTyFloat
     Erf  _    -> check e UTyFloat >> return UTyFloat
+    Tan  _    -> check e UTyFloat >> return UTyFloat
+    Asin _    -> check e UTyFloat >> return UTyFloat
+    Acos _    -> check e UTyFloat >> return UTyFloat
+    Atan _    -> check e UTyFloat >> return UTyFloat
+    Tanh _    -> check e UTyFloat >> return UTyFloat
     FloatOf _ -> check e UTyInt   >> return UTyFloat
     IntOf _   -> check e UTyFloat >> return UTyInt
 infer (EApp r e1 e2) = do
@@ -2193,6 +2267,7 @@ infer (EOp _ op) = pure $ case op of
   PlusF _   -> ff2f; MinusF _  -> ff2f; TimesF _  -> ff2f; DivideF _ -> ff2f
   EqF _     -> ff2b; NeqF _    -> ff2b; LtF _      -> ff2b; LeF _    -> ff2b
   GtF _     -> ff2b; GeF _     -> ff2b
+  Atan2 _   -> ff2f; PowF _    -> ff2f; MinF _    -> ff2f; MaxF _    -> ff2f
   where
     ii2i = UTyFun UTyInt   (UTyFun UTyInt   UTyInt)
     ii2b = UTyFun UTyInt   (UTyFun UTyInt   UTyBool)
@@ -2223,7 +2298,10 @@ buildPatFunType
 buildPatFunType r bodyTy = go
   where
     go [] Nothing       = return ([], bodyTy)
-    go [] (Just ty)     = return ([], ty)
+    -- A value binding's annotation constrains its body's type.
+    go [] (Just ty)     = do
+      _ <- wrange r (ty =:= bodyTy)
+      return ([], ty)
     go [PVar _ arg] mAnn = do
       argTy <- freshValue
       funTy <- case mAnn of
@@ -2453,6 +2531,18 @@ resolveRTFromTermMap env (RTAdd l r) = TAdd <$> resolveRTFromTermMap env l <*> r
 resolveRTFromTermMap env (RTSub l r) = TSub <$> resolveRTFromTermMap env l <*> resolveRTFromTermMap env r
 resolveRTFromTermMap env (RTMul n t) = TMul (TConst n) <$> resolveRTFromTermMap env t
 
+-- | Apply the final bindings to a top-level scheme, generalizing whatever is
+-- still free (only possible for a monomorphic specialization clone whose use
+-- did not fix every type).
+finalizeScheme :: (Var, UPolytype) -> Infer (Var, UPolytype)
+finalizeScheme (v, Forall xs preds ty)
+  | null xs = do
+      Forall xs' _ ty' <- generalize ty
+      pure (v, Forall xs' preds ty')
+  | otherwise = do
+      ty' <- applyBindings ty
+      pure (v, Forall xs preds ty')
+
 -- | Infer and generalize a sequence of declarations from left to right.
 -- | A regroupable function's tree-mode accumulations combine two partial
 -- results, so it must have type @t -> t -> t@.
@@ -2485,7 +2575,13 @@ inferDecs (Dec r var pats mwhere mty e : rest) = do
   -- holds the wrapper); for function declarations funTy already tracks params.
   let rhsTy = if null pats then inferredBodyTy else funTy
   checkRegroup r mty rhsTy
-  boundTy <- generalizeWithPreds rhsPreds =<< applyBindings rhsTy
+  defaultPending
+  -- A specialization clone is used exactly once, after its definition, so it
+  -- stays monomorphic: that use then grounds the types of all its binders.
+  -- (Any type left free when inference ends is generalized then.)
+  boundTy <- if isSpecCloneName var
+               then Forall [] rhsPreds <$> applyBindings rhsTy
+               else generalizeWithPreds rhsPreds =<< applyBindings rhsTy
   -- Record the resolved type of monomorphic value bindings (no parameters)
   -- so the monomorphization pass can recover concrete per-binder types.
   case (pats, boundTy) of
@@ -2519,7 +2615,7 @@ runInferWithOptions opts e = do
       fst <$> finalizePolyWithOptions opts poly
   where
     action = do
-      (ty, preds) <- censor (const []) $ listen (e >>= applyBindings)
+      (ty, preds) <- censor (const []) $ listen (e <* defaultPending >>= applyBindings)
       generalizeWithPreds preds ty
 
 -- | Top-level function declarations are checked at their call sites, where
@@ -2543,7 +2639,7 @@ runInferDecsWithOptions :: InferOptions -> [Dec Range] -> IO (Either TypeError (
 runInferDecsWithOptions opts decs = do
   let result =
         runIdentity $ evalIntBindingT $ runExceptT $ runWriterT $
-          runStateT (flip runReaderT M.empty $ inferDecs decs) initInferState
+          runStateT (flip runReaderT M.empty $ inferDecs decs >>= mapM finalizeScheme) initInferState
   case result of
     Left err -> return $ Left err
     Right ((ups, st), _preds) -> do

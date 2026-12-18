@@ -1,0 +1,137 @@
+(* seascape.hyd - a raymarched ocean.  Move the mouse left and right to scrub
+   through time.
+   Run:  hydrangea-compiler --app --size=320x240 --scale=2 demo/gfx/seascape.hyd
+
+   Adapted from the GLSL shader "Seascape" by Alexander Alekseev aka TDM, 2014
+   https://www.shadertoy.com/view/Ms2SD1
+
+   License: Creative Commons Attribution-NonCommercial-ShareAlike 3.0 Unported
+   https://creativecommons.org/licenses/by-nc-sa/3.0/
+   The original's license applies to this adaptation too.  It covers this file
+   only, in place of the license of the rest of the repository.
+
+   Changes from the original: translated to Hydrangea; rays above the horizon
+   skip the sea, which they would not show; no anti-aliasing option. *)
+import "gfx"
+
+let sea_height = 0.6
+let sea_choppy = 4.0
+let sea_speed = 0.8
+let sea_freq = 0.16
+let sea_base = vec3 0.0 0.09 0.18
+let sea_water = vec3 0.48 0.54 0.36
+
+(* ------------------------------------------------------------------- sky *)
+
+let sky_color e : vec3 -> vec3 =
+  let y = 1.0 -. (max_f e.y 0.0 *. 0.8 +. 0.2) *. 0.8 in
+  scale3 1.1 (vec3 (y *. y) y (0.6 +. 0.4 *. y))
+
+(* ------------------------------------------------------------------- sea *)
+
+let sea_octave p choppy : vec2 -> float -> float =
+  let n = 2.0 *. noise2 p -. 1.0 in
+  let wave v =
+    let w = 1.0 -. abs_f (sin v) in
+    mix_f w (abs_f (cos v)) w in
+  pow_f (1.0 -. pow_f (wave (p.x +. n) *. wave (p.y +. n)) 0.65) choppy
+
+(* Height of p above the sea at sea time st, summing the given number of
+   octaves. *)
+let sea_map octaves st p : int -> float -> vec3 -> float =
+  let r = foldl
+    (fn s i =>
+      let at t = scale2 s.freq (add2 s.uv (splat2 t)) in
+      let d = sea_octave (at st) s.choppy +. sea_octave (at (0.0 -. st)) s.choppy in
+      {uv = vec2 (1.6 *. s.uv.x +. 1.2 *. s.uv.y) (1.6 *. s.uv.y -. 1.2 *. s.uv.x),
+       freq = s.freq *. 1.9,
+       amp = s.amp *. 0.22,
+       choppy = mix_f s.choppy 1.0 0.2,
+       h = s.h +. d *. s.amp})
+    {uv = vec2 (0.75 *. p.x) p.z, freq = sea_freq, amp = sea_height,
+     choppy = sea_choppy, h = 0.0}
+    (fill [octaves] 0) in
+  p.y -. r.h
+
+let map_coarse st p : float -> vec3 -> float = sea_map 3 st p
+let map_detailed st p : float -> vec3 -> float = sea_map 5 st p
+
+let normal_at st p eps : float -> vec3 -> float -> vec3 =
+  let d = map_detailed st p in
+  normalize3 (vec3 (map_detailed st (vec3 (p.x +. eps) p.y p.z) -. d)
+                   eps
+                   (map_detailed st (vec3 p.x p.y (p.z +. eps)) -. d))
+
+(* Where the ray from ro along rd meets the sea, by regula falsi between a
+   near point above the surface (tm, hm) and a far one below it (tx, hx). *)
+let trace st ro rd : float -> vec3 -> vec3 -> vec3 =
+  let at t = add3 ro (scale3 t rd) in
+  let far = 1000.0 in
+  let hfar = map_coarse st (at far) in
+  if hfar >. 0.0 then at far else
+    let r = foldl_while
+      (fn s => s.go)
+      (fn s i =>
+        let t = mix_f s.tm s.tx (s.hm /. (s.hm -. s.hx)) in
+        let h = map_coarse st (at t) in
+        let below = h <. 0.0 in
+        {tm = if below then s.tm else t,
+         hm = if below then s.hm else h,
+         tx = if below then t else s.tx,
+         hx = if below then h else s.hx,
+         t = t,
+         go = abs_f h >=. 0.001})
+      {tm = 0.0, hm = map_coarse st ro, tx = far, hx = hfar, t = 0.0, go = true}
+      (fill [32] 0) in
+    at r.t
+
+(* --------------------------------------------------------------- lighting *)
+
+let sea_color p n l eye dist : vec3 -> vec3 -> vec3 -> vec3 -> vec3 -> vec3 =
+  let f = saturate (1.0 +. dot3 n eye) in
+  let fresnel = min_f (f *. f *. f) 0.5 in
+  let refl = reflect3 eye n in
+  let diffuse = pow_f (dot3 n l *. 0.4 +. 0.6) 80.0 in
+  let refracted = add3 sea_base (scale3 (0.12 *. diffuse) sea_water) in
+  let d2 = dot3 dist dist in
+  let atten = max_f (1.0 -. 0.001 *. d2) 0.0 in
+  let crest = scale3 ((p.y -. sea_height) *. 0.18 *. atten) sea_water in
+  let shine = 600.0 /. sqrt d2 in
+  let spec = pow_f (max_f (dot3 refl l) 0.0) shine *. (shine +. 8.0) /. (8.0 *. pi) in
+  add3 (mix3 refracted (sky_color refl) fresnel) (add3 crest (splat3 spec))
+
+(* ----------------------------------------------------------------- camera *)
+
+(* v * fromEuler(a) in the original's GLSL. *)
+let rotate_euler a v : vec3 -> vec3 -> vec3 =
+  let sx = sin a.x in let cx = cos a.x in
+  let sy = sin a.y in let cy = cos a.y in
+  let sz = sin a.z in let cz = cos a.z in
+  vec3
+    (dot3 v (vec3 (cx *. cz +. sx *. sy *. sz) (cx *. sy *. sz +. cz *. sx) (0.0 -. cy *. sz)))
+    (dot3 v (vec3 (0.0 -. cy *. sx) (cx *. cy) sy))
+    (dot3 v (vec3 (cz *. sx *. sy +. cx *. sz) (sx *. sz -. cx *. cz *. sy) (cy *. cz)))
+
+let view inp =
+  let w = inp.width in
+  let h = inp.height in
+  let t = inp.time *. 0.3 +. inp.mouse_x *. 0.01 in
+  let st = 1.0 +. inp.time *. sea_speed in
+  let ang = vec3 (0.1 *. sin (3.0 *. t)) (0.2 *. sin t +. 0.3) t in
+  let ro = vec3 0.0 3.5 (5.0 *. t) in
+  let light = normalize3 (vec3 0.0 1.0 0.8) in
+  let eps = 0.1 /. float_of w in
+  image w h (fn frag =>
+    let uv = centered w h frag in
+    let d0 = normalize3 (vec3 uv.x uv.y (0.0 -. 2.0)) in
+    let d1 = vec3 d0.x d0.y (d0.z +. 0.14 *. length2 uv) in
+    let rd = rotate_euler ang (normalize3 d1) in
+    let sky = sky_color rd in
+    (* Only rays below the horizon see any sea. *)
+    let c = if rd.y >=. 0.0 then sky else
+      let p = trace st ro rd in
+      let dist = sub3 p ro in
+      let n = normal_at st p (eps *. dot3 dist dist) in
+      mix3 sky (sea_color p n light rd dist)
+           (pow_f (smoothstep 0.0 (0.0 -. 0.02) rd.y) 0.2) in
+    vec3 (pow_f c.x 0.65) (pow_f c.y 0.65) (pow_f c.z 0.65))

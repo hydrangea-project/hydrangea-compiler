@@ -1482,6 +1482,10 @@ binop op a b = case op of
   LeF _ -> fcmp "<=."
   GtF _ -> fcmp ">."
   GeF _ -> fcmp ">=."
+  Atan2 _ -> flt "atan2"
+  PowF _ -> flt "pow_f"
+  MinF _ -> flt "min_f"
+  MaxF _ -> flt "max_f"
   where
     int2 g = VI <$> (g <$> asInt a <*> asInt b)
     flt name = pure (VF (FUn name [AF (asFloat a), AF (asFloat b)]))
@@ -1522,6 +1526,11 @@ unop op v = case op of
   FloorF _ -> fl "floor"
   CeilF _ -> fl "ceil"
   Erf _ -> fl "erf"
+  Tan _ -> fl "tan"
+  Asin _ -> fl "asin"
+  Acos _ -> fl "acos"
+  Atan _ -> fl "atan"
+  Tanh _ -> fl "tanh"
   where
     fl name = pure (VF (FUn name [AF (asFloat v)]))
     proj first = case v of

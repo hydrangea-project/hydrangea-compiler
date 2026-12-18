@@ -6,9 +6,68 @@
     "source_file": {
       "type": "REPEAT",
       "content": {
-        "type": "SYMBOL",
-        "name": "declaration"
+        "type": "CHOICE",
+        "members": [
+          {
+            "type": "SYMBOL",
+            "name": "declaration"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "import_declaration"
+          },
+          {
+            "type": "SYMBOL",
+            "name": "type_alias"
+          }
+        ]
       }
+    },
+    "import_declaration": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "import"
+        },
+        {
+          "type": "FIELD",
+          "name": "module",
+          "content": {
+            "type": "SYMBOL",
+            "name": "string_literal"
+          }
+        }
+      ]
+    },
+    "type_alias": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "type"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "="
+        },
+        {
+          "type": "FIELD",
+          "name": "type",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_type"
+          }
+        }
+      ]
     },
     "identifier": {
       "type": "PATTERN",
@@ -1318,6 +1377,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "binary_special_expression"
+        },
+        {
+          "type": "SYMBOL",
           "name": "index_expression"
         },
         {
@@ -2384,6 +2447,26 @@
               {
                 "type": "STRING",
                 "value": "int_of_float"
+              },
+              {
+                "type": "STRING",
+                "value": "tan"
+              },
+              {
+                "type": "STRING",
+                "value": "asin"
+              },
+              {
+                "type": "STRING",
+                "value": "acos"
+              },
+              {
+                "type": "STRING",
+                "value": "atan"
+              },
+              {
+                "type": "STRING",
+                "value": "tanh"
               }
             ]
           }
@@ -2391,6 +2474,52 @@
         {
           "type": "FIELD",
           "name": "argument",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_atom"
+          }
+        }
+      ]
+    },
+    "binary_special_expression": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "operator",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "atan2"
+              },
+              {
+                "type": "STRING",
+                "value": "pow_f"
+              },
+              {
+                "type": "STRING",
+                "value": "min_f"
+              },
+              {
+                "type": "STRING",
+                "value": "max_f"
+              }
+            ]
+          }
+        },
+        {
+          "type": "FIELD",
+          "name": "left",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_atom"
+          }
+        },
+        {
+          "type": "FIELD",
+          "name": "right",
           "content": {
             "type": "SYMBOL",
             "name": "_atom"
@@ -3921,5 +4050,6 @@
     "_type",
     "_refine_predicate",
     "_refine_term"
-  ]
+  ],
+  "reserved": {}
 }

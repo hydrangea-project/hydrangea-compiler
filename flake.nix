@@ -77,6 +77,9 @@
             pkgs.haskellPackages.happy
             openmpCompiler
             pkgs.z3
+            # The window host for --app programs (found with sdl2-config).
+            pkgs.SDL2
+            pkgs.pkg-config
           ];
           shellHook = ''
             export CC=${openmpCompiler}/bin/gcc

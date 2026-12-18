@@ -65,7 +65,32 @@ pPrintRelOp RNeq = text "<>"
 prettyTy :: Maybe Polytype -> Doc
 prettyTy ty = case ty of
                 Nothing -> empty
-                Just annTy -> text ":" <+> pPrint annTy
+                Just annTy -> text ":" <+> sourcePoly annTy
+
+-- | A declaration's annotation, in the syntax the parser reads: lowercase
+-- base types and parentheses around a function argument of function type.
+-- (The 'Pretty' instance for types is for messages and spells @Int@.)
+sourcePoly :: Polytype -> Doc
+sourcePoly (Forall [] _ t) = sourceType t
+sourcePoly (Forall vars _ t) =
+  text "forall" <+> hsep (map (text . unpack) vars) <+> text "." <+> sourceType t
+
+sourceType :: Type -> Doc
+sourceType (Fix t) = case t of
+  TyIntF -> text "int"
+  TyFloatF -> text "float"
+  TyBoolF -> text "bool"
+  TyUnitF -> text "()"
+  TyVarF v -> text (unpack v)
+  TyRefineF _ inner -> sourceType inner
+  TyPairF a b -> parens (sourceType a <> text "," <+> sourceType b)
+  TyRecordF fields ->
+    braces (sep (punctuate comma [text (unpack f) <> text ":" <+> sourceType ft | (f, ft) <- fields]))
+  TyFunF a b -> argument a <+> text "->" <+> sourceType b
+  _ -> pPrint t
+  where
+    argument a@(Fix (TyFunF _ _)) = parens (sourceType a)
+    argument a = sourceType a
 
 instance (Pretty f) => Pretty (TypeF f) where
   pPrint (TyVarF v) = text (unpack v)
@@ -165,6 +190,11 @@ opFixity op = case op of
   MinusF _  -> (7, AssocLeft)
   TimesF _  -> (8, AssocLeft)
   DivideF _ -> (8, AssocLeft)
+  -- Prefix builtins print as applications; see 'pprExp'.
+  Atan2 _   -> (appPrec, AssocLeft)
+  PowF _    -> (appPrec, AssocLeft)
+  MinF _    -> (appPrec, AssocLeft)
+  MaxF _    -> (appPrec, AssocLeft)
 
 -- | Prefix minus parses at the level of binary @-@.
 negPrec :: Int
@@ -201,7 +231,10 @@ pprExp ctx expr = case expr of
   EVar _ name -> text (unpack name)
   EString _ bs -> doubleQuotes (text (unpack (stripStringQuotes bs)))
   EUnit _ -> text "()"
-  EOp _ op -> parens (pPrint op)
+  EOp _ op
+    | isPrefixOperator op ->
+        parens (text "fn" <+> text "op_l" <+> text "op_r" <+> text "=>" <+> pPrint op <+> text "op_l op_r")
+    | otherwise -> parens (pPrint op)
   EVec _ es -> commaList (map (pprExp 0) es)
   EPair _ a b -> parens (pprExp 0 a <> comma <+> pprExp 0 b)
   ERecord _ fields ->
@@ -211,6 +244,8 @@ pprExp ctx expr = case expr of
 
   EApp _ f x -> wrap ctx appPrec (pprExp appPrec f <+> atom x)
   ENeg _ e -> wrap ctx negPrec (text "-" <> pprExp (negPrec + 1) e)
+  EBinOp _ l op r
+    | isPrefixOperator op -> wrap ctx specialPrec (pPrint op <+> atom l <+> atom r)
   EBinOp _ l op r ->
     let (lvl, assoc) = opFixity op
         lctx = case assoc of { AssocLeft -> lvl; AssocNone -> lvl + 1 }
@@ -326,6 +361,11 @@ instance Pretty (UnOperator a) where
   pPrint (FloorF _) = text "floor_f"
   pPrint (CeilF  _) = text "ceil_f"
   pPrint (Erf    _) = text "erf"
+  pPrint (Tan    _) = text "tan"
+  pPrint (Asin   _) = text "asin"
+  pPrint (Acos   _) = text "acos"
+  pPrint (Atan   _) = text "atan"
+  pPrint (Tanh   _) = text "tanh"
   pPrint (FloatOf _) = text "float_of"
   pPrint (IntOf _) = text "int_of_float"
 
@@ -354,6 +394,10 @@ instance Pretty (Operator a) where
   pPrint (LeF _) = text "<=."
   pPrint (GtF _) = text ">."
   pPrint (GeF _) = text ">=."
+  pPrint (Atan2 _) = text "atan2"
+  pPrint (PowF _) = text "pow_f"
+  pPrint (MinF _) = text "min_f"
+  pPrint (MaxF _) = text "max_f"
 
 instance Pretty (Pat a) where
   pPrint (PVar _ nam) = text (unpack nam)

@@ -34,6 +34,8 @@ library
                    , Language.Hydrangea.TemporalTiling
                    , Language.Hydrangea.CLI
                    , Language.Hydrangea.Frontend
+                   , Language.Hydrangea.Module
+                   , Language.Hydrangea.App
                    , Language.Hydrangea.Interpreter
                    , Language.Hydrangea.Shape
                    , Language.Hydrangea.CFGCore
@@ -131,6 +133,7 @@ test-suite hydrangea-test
        , Language.Hydrangea.GuardBoundsSpec
        , Language.Hydrangea.WherePrecondSpec
        , Language.Hydrangea.SpecializeSpec
+       , Language.Hydrangea.AppSpec
     type:             exitcode-stdio-1.0
     default-language: GHC2021
     build-depends:

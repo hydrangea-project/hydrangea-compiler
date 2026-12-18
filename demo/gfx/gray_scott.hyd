@@ -1,0 +1,52 @@
+(* gray_scott.hyd - Gray-Scott reaction-diffusion on a torus.  Hold the
+   mouse button to drop more of the V chemical under the pointer.
+   Run:  hydrangea-compiler --app --scale=3 demo/gfx/gray_scott.hyd *)
+import "gfx"
+
+let n = 200
+let du = 0.21
+let dv = 0.105
+let feed = 0.0545
+let kill = 0.062
+let substeps = 12
+
+let torus x : int -> int = (x + n) % n   (* % truncates, like C *)
+
+let lap a i j =
+  index [torus (i - 1), j] a +. index [torus (i + 1), j] a
+  +. index [i, torus (j - 1)] a +. index [i, torus (j + 1)] a
+  -. 4.0 *. index [i, j] a
+
+(* One explicit Euler step (dt = 1), with V set to 0.5 inside the brush. *)
+let gs_step st bi bj brush =
+  let u = st.u in
+  let v = st.v in
+  let uvv i j = let vij = index [i, j] v in index [i, j] u *. vij *. vij in
+  let inside i j = brush & (i - bi) * (i - bi) + (j - bj) * (j - bj) < 36 in
+  {u = generate [n, n] (fn [i, j] =>
+         let uij = index [i, j] u in
+         uij +. du *. lap u i j -. uvv i j +. feed *. (1.0 -. uij)),
+   v = generate [n, n] (fn [i, j] =>
+         if inside i j then 0.5 else
+         let vij = index [i, j] v in
+         vij +. dv *. lap v i j +. uvv i j -. (feed +. kill) *. vij)}
+
+let init inp =
+  {u = fill [n, n] 1.0,
+   v = generate [n, n] (fn [i, j] =>
+         let di = i - n / 2 in
+         let dj = j - n / 2 in
+         if di * di + dj * dj < 100 then 0.5
+         else if (i * 251 + j * 127) % 100 < 2 then 0.5
+         else 0.0)}
+
+let step inp st =
+  let bi = int_of_float (inp.mouse_y *. float_of n /. float_of inp.height) in
+  let bj = int_of_float (inp.mouse_x *. float_of n /. float_of inp.width) in
+  foldl (fn s k => gs_step s bi bj inp.mouse_down) st (fill [substeps] 0)
+
+let view inp st =
+  render n n (fn i j =>
+    let v = index [i, j] st.v in
+    palette (vec3 0.5 0.5 0.5) (vec3 0.5 0.5 0.5) (vec3 1.0 0.7 0.4) (vec3 0.0 0.15 0.2)
+            (smoothstep 0.0 0.4 v *. 0.9 +. 0.05))

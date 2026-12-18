@@ -3,7 +3,7 @@
 --
 -- Helpers for pruning top-level declarations and checking whether fusion
 -- absorbed supporting bindings into a kernel.
-module Language.Hydrangea.Prune (pruneDecsToMain, checkKernelFused) where
+module Language.Hydrangea.Prune (pruneDecsToMain, pruneDecsToRoots, checkKernelFused) where
 
 import Language.Hydrangea.Syntax
 import Language.Hydrangea.Lexer (Range)
@@ -156,6 +156,26 @@ pruneDecsToMain ds =
        in if mainName /= BS.pack "main"
             then Left "--main flag requires the last top-level binding to be named 'main'"
             else Right (filter (\t -> decName t `S.member` reachable) ds)
+
+-- | Keep only the declarations reachable from the named roots.  Every root
+-- must be declared.
+pruneDecsToRoots :: [Var] -> [Dec Range] -> Either String [Dec Range]
+pruneDecsToRoots roots ds =
+  case [r | r <- roots, not (r `S.member` topNames)] of
+    missing@(_ : _) -> Left ("undefined: " ++ intercalate ", " (map BS.unpack missing))
+    [] -> Right (filter (\t -> decName t `S.member` reachable) ds)
+  where
+    topNames = S.fromList (map decName ds)
+    decByName = Map.fromList [(decName d, d) | d <- ds]
+    reachable = go roots S.empty
+    go [] seen = seen
+    go (x : xs) seen
+      | x `S.member` seen = go xs seen
+      | otherwise =
+          let refs = case Map.lookup x decByName of
+                Just (Dec _ _ pats _ _ body) -> collectTopLevelRefs topNames body (S.unions (map patVars pats))
+                Nothing -> S.empty
+           in go (xs ++ S.toList refs) (S.insert x seen)
 
 -- | Check that all top-level bindings other than the named kernel were
 -- successfully fused/inlined into it.  Runs the full fusion pipeline

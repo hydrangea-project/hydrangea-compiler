@@ -38,7 +38,11 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: $ => repeat($.declaration),
+    source_file: $ => repeat(choice($.declaration, $.import_declaration, $.type_alias)),
+
+    import_declaration: $ => seq('import', field('module', $.string_literal)),
+
+    type_alias: $ => seq('type', field('name', $.identifier), '=', field('type', $._type)),
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_'?]*/,
 
@@ -213,6 +217,7 @@ module.exports = grammar({
       $.iterate_until_expression,
       $.filter_expression,
       $.unary_special_expression,
+      $.binary_special_expression,
       $.index_expression,
       $.shape_of_expression,
       $.check_index_expression,
@@ -254,7 +259,8 @@ module.exports = grammar({
     iterate_expression: $ => seq('iterate', field('count', $._atom), field('initial', $._atom), field('step', $._atom)),
     iterate_until_expression: $ => seq('iterate_until', field('count', $._atom), field('initial', $._atom), field('step', $._atom), field('stop', $._atom)),
     filter_expression: $ => seq(choice('filter_stable', 'filter_unordered'), field('guard', $._atom), field('source', $._atom)),
-    unary_special_expression: $ => seq(field('operator', choice('sqrt', 'fst', 'snd', 'expf', 'log', 'sin', 'cos', 'abs_f', 'floor_f', 'ceil_f', 'erf', 'float_of', 'int_of_float')), field('argument', $._atom)),
+    unary_special_expression: $ => seq(field('operator', choice('sqrt', 'fst', 'snd', 'expf', 'log', 'sin', 'cos', 'abs_f', 'floor_f', 'ceil_f', 'erf', 'float_of', 'int_of_float', 'tan', 'asin', 'acos', 'atan', 'tanh')), field('argument', $._atom)),
+    binary_special_expression: $ => seq(field('operator', choice('atan2', 'pow_f', 'min_f', 'max_f')), field('left', $._atom), field('right', $._atom)),
     index_expression: $ => seq('index', field('index', $._atom), field('source', $._atom)),
     shape_of_expression: $ => seq('shape_of', field('source', $._atom)),
     check_index_expression: $ => seq('check_index', field('index', $._atom), field('default', $._atom), field('source', $._atom)),

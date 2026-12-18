@@ -1,0 +1,188 @@
+(* gfx.hyd - vectors, colour and framebuffers for interactive programs.
+
+   Import it with   import "gfx"   and run the program with --app (a window)
+   or --app-frames=N (PPM files).  An app defines
+
+     view : input -> Array [h, w] int                 (stateless), or
+     init : input -> s
+     step : input -> s -> s                           (optional)
+     view : input -> s -> Array [h, w] int            (stateful)
+
+   where the framebuffer holds one packed 0xAARRGGBB pixel per element, row 0
+   at the top.  `image` and `render` below build one.
+
+   `input` lists every per-frame field the host provides; an entry may read
+   any of them.  A helper that takes the whole input record must say so with
+   an annotation (`let f inp : input -> ... = ...`); otherwise its parameter
+   is inferred as the record of just the fields it reads, which will not match
+   the full record.  Passing the fields themselves avoids the question.
+
+   Vectors are records.  Arithmetic on them is spelled out (add3 a b,
+   scale3 s v); there is no operator overloading. *)
+
+type vec2 = {x: float, y: float}
+type vec3 = {x: float, y: float, z: float}
+type vec4 = {x: float, y: float, z: float, w: float}
+
+type input = {time: float, dt: float, frame: int, width: int, height: int,
+              mouse_x: float, mouse_y: float, mouse_down: bool,
+              mouse_pressed: bool, click_x: float, click_y: float}
+
+let pi = 3.141592653589793
+let tau = 6.283185307179586
+
+(* ---------------------------------------------------------------- scalars *)
+
+let clamp_f x lo hi : float -> float -> float -> float = min_f (max_f x lo) hi
+let saturate x : float -> float = min_f (max_f x 0.0) 1.0
+let mix_f a b t : float -> float -> float -> float = a +. (b -. a) *. t
+let fract x : float -> float = x -. floor_f x
+let mod_f x y : float -> float -> float = x -. y *. floor_f (x /. y)
+let step_f edge x : float -> float -> float = if x <. edge then 0.0 else 1.0
+let smoothstep e0 e1 x : float -> float -> float -> float =
+  let t = saturate ((x -. e0) /. (e1 -. e0)) in
+  t *. t *. (3.0 -. 2.0 *. t)
+let sign_f x : float -> float = if x >. 0.0 then 1.0 else if x <. 0.0 then 0.0 -. 1.0 else 0.0
+let sq x : float -> float = x *. x
+let radians d : float -> float = d *. (pi /. 180.0)
+
+(* ------------------------------------------------------------------- vec2 *)
+
+let vec2 x y : float -> float -> vec2 = {x = x, y = y}
+let splat2 s : float -> vec2 = {x = s, y = s}
+let add2 a b : vec2 -> vec2 -> vec2 = {x = a.x +. b.x, y = a.y +. b.y}
+let sub2 a b : vec2 -> vec2 -> vec2 = {x = a.x -. b.x, y = a.y -. b.y}
+let mul2 a b : vec2 -> vec2 -> vec2 = {x = a.x *. b.x, y = a.y *. b.y}
+let scale2 s a : float -> vec2 -> vec2 = {x = s *. a.x, y = s *. a.y}
+let div2 a s : vec2 -> float -> vec2 = {x = a.x /. s, y = a.y /. s}
+let neg2 a : vec2 -> vec2 = {x = 0.0 -. a.x, y = 0.0 -. a.y}
+let abs2 a : vec2 -> vec2 = {x = abs_f a.x, y = abs_f a.y}
+let floor2 a : vec2 -> vec2 = {x = floor_f a.x, y = floor_f a.y}
+let fract2 a : vec2 -> vec2 = {x = fract a.x, y = fract a.y}
+let dot2 a b : vec2 -> vec2 -> float = a.x *. b.x +. a.y *. b.y
+let length2 a : vec2 -> float = sqrt (a.x *. a.x +. a.y *. a.y)
+let distance2 a b : vec2 -> vec2 -> float = length2 (sub2 a b)
+let normalize2 a : vec2 -> vec2 = div2 a (max_f (length2 a) 1.0e-12)
+let mix2 a b t : vec2 -> vec2 -> float -> vec2 =
+  {x = mix_f a.x b.x t, y = mix_f a.y b.y t}
+(* Rotate counter-clockwise by an angle in radians. *)
+let rot2 a angle : vec2 -> float -> vec2 =
+  let c = cos angle in
+  let s = sin angle in
+  {x = c *. a.x -. s *. a.y, y = s *. a.x +. c *. a.y}
+(* Angle of a vector in (-pi, pi]. *)
+let angle2 a : vec2 -> float = atan2 a.y a.x
+
+(* ------------------------------------------------------------------- vec3 *)
+
+let vec3 x y z : float -> float -> float -> vec3 = {x = x, y = y, z = z}
+let splat3 s : float -> vec3 = {x = s, y = s, z = s}
+let add3 a b : vec3 -> vec3 -> vec3 = {x = a.x +. b.x, y = a.y +. b.y, z = a.z +. b.z}
+let sub3 a b : vec3 -> vec3 -> vec3 = {x = a.x -. b.x, y = a.y -. b.y, z = a.z -. b.z}
+let mul3 a b : vec3 -> vec3 -> vec3 = {x = a.x *. b.x, y = a.y *. b.y, z = a.z *. b.z}
+let scale3 s a : float -> vec3 -> vec3 = {x = s *. a.x, y = s *. a.y, z = s *. a.z}
+let div3 a s : vec3 -> float -> vec3 = {x = a.x /. s, y = a.y /. s, z = a.z /. s}
+let neg3 a : vec3 -> vec3 = {x = 0.0 -. a.x, y = 0.0 -. a.y, z = 0.0 -. a.z}
+let abs3 a : vec3 -> vec3 = {x = abs_f a.x, y = abs_f a.y, z = abs_f a.z}
+let max3 a s : vec3 -> float -> vec3 = {x = max_f a.x s, y = max_f a.y s, z = max_f a.z s}
+let dot3 a b : vec3 -> vec3 -> float = a.x *. b.x +. a.y *. b.y +. a.z *. b.z
+let cross3 a b : vec3 -> vec3 -> vec3 =
+  {x = a.y *. b.z -. a.z *. b.y, y = a.z *. b.x -. a.x *. b.z, z = a.x *. b.y -. a.y *. b.x}
+let length3 a : vec3 -> float = sqrt (dot3 a a)
+let distance3 a b : vec3 -> vec3 -> float = length3 (sub3 a b)
+let normalize3 a : vec3 -> vec3 = div3 a (max_f (length3 a) 1.0e-12)
+let mix3 a b t : vec3 -> vec3 -> float -> vec3 =
+  {x = mix_f a.x b.x t, y = mix_f a.y b.y t, z = mix_f a.z b.z t}
+let saturate3 a : vec3 -> vec3 = {x = saturate a.x, y = saturate a.y, z = saturate a.z}
+(* Reflect direction d about unit normal n. *)
+let reflect3 d n : vec3 -> vec3 -> vec3 = sub3 d (scale3 (2.0 *. dot3 d n) n)
+(* The xy and xz components of a vec3, for 2-D operations on 3-D points. *)
+let xy3 a : vec3 -> vec2 = {x = a.x, y = a.y}
+let xz3 a : vec3 -> vec2 = {x = a.x, y = a.z}
+
+(* ------------------------------------------------------------------- vec4 *)
+
+let vec4 x y z w : float -> float -> float -> float -> vec4 = {x = x, y = y, z = z, w = w}
+let xyz4 a : vec4 -> vec3 = {x = a.x, y = a.y, z = a.z}
+
+(* ------------------------------------------------------------------ noise *)
+
+(* A pseudo-random value in [0, 1) for each point. *)
+let hash12 p : vec2 -> float = fract (sin (p.x *. 127.1 +. p.y *. 311.7) *. 43758.5453123)
+
+(* Smooth value noise in [0, 1). *)
+let noise2 p : vec2 -> float =
+  let i = floor2 p in
+  let f = fract2 p in
+  let ux = f.x *. f.x *. (3.0 -. 2.0 *. f.x) in
+  let uy = f.y *. f.y *. (3.0 -. 2.0 *. f.y) in
+  let a = hash12 i in
+  let b = hash12 (vec2 (i.x +. 1.0) i.y) in
+  let c = hash12 (vec2 i.x (i.y +. 1.0)) in
+  let d = hash12 (vec2 (i.x +. 1.0) (i.y +. 1.0)) in
+  mix_f (mix_f a b ux) (mix_f c d ux) uy
+
+(* Five octaves of value noise, roughly in [0, 1). *)
+let fbm2 p : vec2 -> float =
+  let o p2 = rot2 (scale2 2.02 p2) 0.5 in
+  let p1 = o p in
+  let p2 = o p1 in
+  let p3 = o p2 in
+  let p4 = o p3 in
+  0.5 *. noise2 p +. 0.25 *. noise2 p1 +. 0.125 *. noise2 p2
+    +. 0.0625 *. noise2 p3 +. 0.03125 *. noise2 p4
+
+(* ----------------------------------------------------------------- colour *)
+
+let rgb r g b : float -> float -> float -> vec3 = {x = r, y = g, z = b}
+let gray v : float -> vec3 = {x = v, y = v, z = v}
+
+(* Hue, saturation and value in [0, 1] to RGB. *)
+let hsv h s v : float -> float -> float -> vec3 =
+  let ch n = let k = mod_f (n +. h *. 6.0) 6.0 in
+             v -. v *. s *. max_f 0.0 (min_f (min_f k (4.0 -. k)) 1.0) in
+  {x = ch 5.0, y = ch 3.0, z = ch 1.0}
+
+(* A cosine palette: a + b * cos(tau * (c * t + d)), per channel. *)
+let palette a b c d t : vec3 -> vec3 -> vec3 -> vec3 -> float -> vec3 =
+  let ch a1 b1 c1 d1 = a1 +. b1 *. cos (tau *. (c1 *. t +. d1)) in
+  {x = ch a.x b.x c.x d.x, y = ch a.y b.y c.y d.y, z = ch a.z b.z c.z d.z}
+
+(* Blue below zero, white at zero, red above; `range` maps to full colour. *)
+let diverging range u : float -> float -> vec3 =
+  let t = saturate (u /. range *. 0.5 +. 0.5) in
+  if t <. 0.5
+    then mix3 (vec3 0.08 0.2 0.8) (vec3 1.0 1.0 1.0) (smoothstep 0.0 0.5 t)
+    else mix3 (vec3 1.0 1.0 1.0) (vec3 0.85 0.1 0.05) (smoothstep 0.5 1.0 t)
+
+(* Linear to display gamma (an sRGB approximation). *)
+let gamma c : vec3 -> vec3 =
+  {x = pow_f (saturate c.x) 0.4545, y = pow_f (saturate c.y) 0.4545, z = pow_f (saturate c.z) 0.4545}
+
+(* Pack a colour (channels clamped to [0, 1]) into an opaque 0xAARRGGBB pixel. *)
+let rgb_of c : vec3 -> int =
+  let chan v = int_of_float (saturate v *. 255.0 +. 0.5) in
+  4278190080 + chan c.x * 65536 + chan c.y * 256 + chan c.z
+
+(* ------------------------------------------------------------ framebuffer *)
+
+(* The pixel centre of row i, column j of an h-row image, Shadertoy style:
+   x to the right, y up, (0.5, 0.5) at the bottom-left pixel. *)
+let frag_of h i j : int -> int -> int -> vec2 =
+  {x = float_of j +. 0.5, y = float_of (h - 1 - i) +. 0.5}
+
+(* A w x h image from a colour per pixel centre (see frag_of). *)
+let image w h f = generate [h, w] (fn [i, j] => rgb_of (f (frag_of h i j)))
+
+(* A w x h image from a colour per row i and column j (row 0 at the top). *)
+let render w h f = generate [h, w] (fn [i, j] => rgb_of (f i j))
+
+(* Centred coordinates: the shorter side spans [-1, 1], y up. *)
+let centered w h frag : int -> int -> vec2 -> vec2 =
+  let fw = float_of w in
+  let fh = float_of h in
+  let s = min_f fw fh in
+  {x = (2.0 *. frag.x -. fw) /. s, y = (2.0 *. frag.y -. fh) /. s}
+
+(* The pointer in frag_of coordinates (y up) for an h-row image. *)
+let mouse_frag h mx my : int -> float -> float -> vec2 = {x = mx, y = float_of h -. my}

@@ -93,8 +93,36 @@ monomorphizeDecs poly decs
           recursionPoly   = S.filter (`S.member` referencedAfter) poly
           keepPoly        = closureOverPoly (uncalledPoly `S.union` recursionPoly)
           keptPolyOrigs   = [d | d <- decs, decName d `S.member` keepPoly]
-      in keptRewritten ++ clones ++ keptPolyOrigs
+      in orderDecs keptRewritten clones keptPolyOrigs
   where
+    -- Inference reads declarations left to right, so each clone goes just
+    -- before the first declaration that uses it (after the clones it uses in
+    -- turn); kept declarations and retained polymorphic originals stay in
+    -- source order, and clones nothing uses come last.
+    orderDecs keptRewritten clones keptPolyOrigs =
+      let cloneByName = M.fromList [(decName c, c) | c <- clones]
+          cloneNames = M.keysSet cloneByName
+          usesOf d = collectVarsDec d `S.intersection` cloneNames
+          keptPolyNames = S.fromList (map decName keptPolyOrigs)
+          emitClone (seen, acc) n
+            | n `S.member` seen = (seen, acc)
+            | otherwise = case M.lookup n cloneByName of
+                Nothing -> (seen, acc)
+                Just c ->
+                  let (seen', acc') = foldl emitClone (S.insert n seen, acc) (S.toList (usesOf c))
+                   in (seen', c : acc')
+          -- Walk the source order; non-polymorphic declarations are replaced,
+          -- in order, by their rewritten forms.
+          step (seen, acc, pending) d
+            | decName d `S.member` poly =
+                if decName d `S.member` keptPolyNames then (seen, d : acc, pending) else (seen, acc, pending)
+            | new : pending' <- pending =
+                let (seen', acc') = foldl emitClone (seen, acc) (S.toList (usesOf new))
+                 in (seen', new : acc', pending')
+            | otherwise = (seen, acc, pending)
+          (seenFinal, accFinal, _) = foldl step (S.empty, [], keptRewritten) decs
+          (_, rest) = foldl emitClone (seenFinal, []) (map decName clones)
+       in reverse accFinal ++ reverse rest
     bodyOf = M.fromList [(name, body) | (Dec _ name _ _ _ body) <- decs]
     -- Transitive closure of @start@ over references to polymorphic functions in
     -- the original (un-rewritten) declaration bodies.

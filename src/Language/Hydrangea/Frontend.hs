@@ -45,7 +45,7 @@ module Language.Hydrangea.Frontend
 
 import Control.Monad.Except (runExceptT)
 import Data.ByteString.Lazy.Char8 (ByteString)
-import Data.Functor.Fixedpoint (unFix)
+import Data.Functor.Fixedpoint (Fix (..), unFix)
 import qualified Data.Map as Map
 import qualified Data.Map.Strict as M
 import qualified Data.Set as Set
@@ -305,13 +305,22 @@ inferAndLowerToCFGWithFrontendOptions frontOpts opts decs = do
   mono <- monomorphizeProgram opts pre
   -- Recover concrete per-binder types and top-level types/ranks from the
   -- monomorphic program that we actually lower.
-  binderEnv <- inferBinderTypeEnvWithOptions opts mono
+  binderTypes <- inferBinderTypes opts mono
+  let binderEnv = M.mapMaybe typeOfType binderTypes
   -- Fusion can produce terms inference rejects (a 1-D index by a scalar, for
   -- instance); the source program then supplies the top-level types and ranks.
   monoEnvs <- inferTopLevelEnvs opts mono
   (typeEnv, rankEnv) <- maybe (inferTopLevelTypesAndRanksWithOptions opts decs) pure monoEnvs
-  let prog = lowerDecsWithEnvs typeEnv rankEnv binderEnv mono
-  pure prog
+  -- A procedure cannot take a function: the CFG has no function values.
+  -- Lowering has inlined every call of such a declaration, so its own
+  -- procedure is dropped.
+  let CFG.Program procs = lowerDecsWithEnvs typeEnv rankEnv binderEnv mono
+      isFunctionType (Fix ty) = case ty of
+        TyFunF _ _      -> True
+        TyRefineF _ ty' -> isFunctionType ty'
+        _               -> False
+      takesFunction = any (maybe False isFunctionType . (`M.lookup` binderTypes)) . CFG.procParams
+  pure (CFG.Program (filter (not . takesFunction) procs))
 
 -- | Run the whole-program monomorphization pass: discover polymorphic
 -- top-level functions, specialize them per call site, and restore globally
@@ -329,14 +338,10 @@ monomorphizeProgram opts pre = do
            else pure (uniquifyDecsForce (monomorphizeDecs polyNames pre))
     Left _ -> pure pre
 
--- | Infer the monomorphic program and project each ground value-binder type to
--- its CFG 'CType'.  Polymorphic or non-representable binders are omitted.
-inferBinderTypeEnvWithOptions :: InferOptions -> [Dec Range] -> IO (Map.Map Var CType)
-inferBinderTypeEnvWithOptions opts decs = do
-  res <- runInferDecsBinderTypes opts decs
-  case res of
-    Left _      -> pure Map.empty
-    Right binds -> pure $ M.fromList [(v, ct) | (v, ty) <- M.toList binds, Just ct <- [typeOfType ty]]
+-- | Infer the monomorphic program and return the type of each ground value
+-- binder.  Polymorphic binders are omitted.
+inferBinderTypes :: InferOptions -> [Dec Range] -> IO (Map.Map Var Type)
+inferBinderTypes opts decs = either (const Map.empty) id <$> runInferDecsBinderTypes opts decs
 
 -- | Lower declarations to CFG using inferred top-level concrete types.
 lowerToCFGWithTypes :: [Dec Range] -> IO CFG.Program

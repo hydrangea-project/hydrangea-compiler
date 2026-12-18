@@ -997,6 +997,10 @@ evalBinOp (VFloat a) (LtF _)  (VFloat b) = pure $ VBool (a < b)
 evalBinOp (VFloat a) (LeF _)  (VFloat b) = pure $ VBool (a <= b)
 evalBinOp (VFloat a) (GtF _)  (VFloat b) = pure $ VBool (a > b)
 evalBinOp (VFloat a) (GeF _)  (VFloat b) = pure $ VBool (a >= b)
+evalBinOp (VFloat a) (Atan2 _) (VFloat b) = pure $ VFloat (atan2 a b)
+evalBinOp (VFloat a) (PowF _)  (VFloat b) = pure $ VFloat (a ** b)
+evalBinOp (VFloat a) (MinF _)  (VFloat b) = pure $ VFloat (min a b)
+evalBinOp (VFloat a) (MaxF _)  (VFloat b) = pure $ VFloat (max a b)
 evalBinOp a op b =
   Left $ TypeError $ "Cannot apply " ++ show op ++ " to " ++ show a ++ " and " ++ show b
 
@@ -1017,6 +1021,11 @@ evalUnOp (Cos   _) (VFloat f) = pure $ VFloat (cos f)
 evalUnOp (AbsF  _) (VFloat f) = pure $ VFloat (abs f)
 evalUnOp (FloorF _) (VFloat f) = pure $ VFloat (fromIntegral (floor f :: Integer))
 evalUnOp (CeilF  _) (VFloat f) = pure $ VFloat (fromIntegral (ceiling f :: Integer))
+evalUnOp (Tan   _) (VFloat f) = pure $ VFloat (tan f)
+evalUnOp (Asin  _) (VFloat f) = pure $ VFloat (asin f)
+evalUnOp (Acos  _) (VFloat f) = pure $ VFloat (acos f)
+evalUnOp (Atan  _) (VFloat f) = pure $ VFloat (atan f)
+evalUnOp (Tanh  _) (VFloat f) = pure $ VFloat (tanh f)
 evalUnOp (Erf   _) (VFloat f) = pure $ VFloat (erf' f)
   where
     -- Abramowitz and Stegun approximation (max error 1.5e-7)
@@ -1159,6 +1168,10 @@ operatorToString (LtF _) = "<."
 operatorToString (LeF _) = "<=."
 operatorToString (GtF _) = ">."
 operatorToString (GeF _) = ">=."
+operatorToString (Atan2 _) = "atan2"
+operatorToString (PowF _) = "pow_f"
+operatorToString (MinF _) = "min_f"
+operatorToString (MaxF _) = "max_f"
 
 -- | Pretty printing for evaluation errors
 instance Pretty EvalError where

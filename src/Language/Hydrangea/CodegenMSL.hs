@@ -49,6 +49,7 @@ import Language.Hydrangea.CFGCore
     CVar,
     RHS (..),
     UnOp (..),
+    binOpCallName,
     ctypeToElemType,
   )
 import Language.Hydrangea.CFGTyping
@@ -2870,8 +2871,7 @@ collectTupleDefs = foldMap go
 genMSLRHS :: CVar -> CVar -> Set CVar -> Set CVar -> TypeEnv -> Map CVar CType -> Map CVar [Atom] -> RHS -> String
 genMSLRHS assignedVar iter inArrs outArrs typeEnv arrayElemTys tupleDefs rhs = case rhs of
   RAtom a -> genMSLAtom iter a
-  RBinOp op a1 a2 ->
-    "(" ++ genMSLAtom iter a1 ++ " " ++ mslBinOp op ++ " " ++ genMSLAtom iter a2 ++ ")"
+  RBinOp op a1 a2 -> mslBinExpr op (genMSLAtom iter a1) (genMSLAtom iter a2)
   RUnOp op a -> case op of
     CNot -> "!" ++ genMSLAtom iter a
     CNeg -> "-" ++ genMSLAtom iter a
@@ -2916,8 +2916,7 @@ genMSLRHS assignedVar iter inArrs outArrs typeEnv arrayElemTys tupleDefs rhs = c
     sanitize arr ++ "_data[" ++ genMSLAtom iter idx ++ "]"
   RVecLoad arr idx ->
     genMSLAtom iter arr ++ "[" ++ genMSLAtom iter idx ++ "]"
-  RVecBinOp op v1 v2 ->
-    "(" ++ genMSLAtom iter v1 ++ " " ++ mslBinOp op ++ " " ++ genMSLAtom iter v2 ++ ")"
+  RVecBinOp op v1 v2 -> mslBinExpr op (genMSLAtom iter v1) (genMSLAtom iter v2)
   RVecUnOp op v ->
     mslUnOp op ++ "(" ++ genMSLAtom iter v ++ ")"
   RVecSplat a -> genMSLAtom iter a
@@ -3003,6 +3002,12 @@ mslBinOp CLeF = "<="
 mslBinOp CGtF = ">"
 mslBinOp CGeF = ">="
 
+-- | Render a binary operation: infix, or a call for 'binOpCallName' ops.
+mslBinExpr :: BinOp -> String -> String -> String
+mslBinExpr op l r = case binOpCallName op of
+  Just fn -> fn ++ "(" ++ l ++ ", " ++ r ++ ")"
+  Nothing -> "(" ++ l ++ " " ++ mslBinOp op ++ " " ++ r ++ ")"
+
 mslUnOp :: UnOp -> String
 mslUnOp CSqrt = "sqrt"
 mslUnOp CExpF = "exp"
@@ -3013,6 +3018,11 @@ mslUnOp CAbsF = "fabs"
 mslUnOp CFloorF = "floor"
 mslUnOp CCeilF = "ceil"
 mslUnOp CErf = "erf"
+mslUnOp CTan = "tan"
+mslUnOp CAsin = "asin"
+mslUnOp CAcos = "acos"
+mslUnOp CAtan = "atan"
+mslUnOp CTanh = "tanh"
 mslUnOp CFloatOf = "(float)"
 mslUnOp CIntOf = "(long)"
 mslUnOp CNot = "!"
@@ -3970,7 +3980,7 @@ genPreLoopRHS typeEnv retKinds v rhs = case rhs of
   RShapeLast shp -> "hyd_shape_last(" ++ genCAtom shp ++ ")"
   RArrayAlloc shp -> "hyd_array_alloc(" ++ genCAtom shp ++ ")"
   RArrayCopy src -> "hyd_array_alloc_copy(" ++ genCAtom src ++ ")"
-  RBinOp op a1 a2 -> "(" ++ genCAtom a1 ++ " " ++ mslBinOp op ++ " " ++ genCAtom a2 ++ ")"
+  RBinOp op a1 a2 -> mslBinExpr op (genCAtom a1) (genCAtom a2)
   RUnOp CNeg a -> "(-" ++ genCAtom a ++ ")"
   RUnOp op a -> mslUnOp op ++ "(" ++ genCAtom a ++ ")"
   RTuple atoms ->

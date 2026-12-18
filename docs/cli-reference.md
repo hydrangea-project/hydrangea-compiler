@@ -138,6 +138,23 @@ If no file is provided, Hydrangea reads from stdin.
 | `--output-metal=<file>` | Where `--export-metal-kernel` writes the Metal source (default: the `--output-c` path with a `.metal` extension) |
 | `--no-multi-kernel` | With `--metal`, emit a single kernel instead of one per GPU-eligible procedure |
 
+### Interactive program (app) flags
+
+These compile a program that defines `view` (and optionally `init` and `step`) as an interactive app; see [Interactive graphics](graphics.md).
+
+| Flag | Description |
+|------|-------------|
+| `--app` | Compile the program as an app and run it in an SDL2 window (needs `sdl2-config` or `pkg-config sdl2`) |
+| `--app-frames=<n>` | Run the app without a window for `n` frames and write each as a PPM image; implies `--app` |
+| `--app-out=<dir>` | Where `--app-frames` writes `frame_NNNN.ppm` (default: the current directory; created if missing) |
+| `--app-every=<k>` | With `--app-frames`, write only every `k`-th frame, plus the last |
+| `--mouse=<x>,<y>` | With `--app-frames`, hold the mouse button down at pixel `(x, y)` for the whole run |
+| `--size=<w>x<h>` | The framebuffer size the app is given as `width` and `height` (default: `640x480`) |
+| `--scale=<k>` | With `--app`, the initial window scale (default: `1`) |
+| `--app-exe=<path>` | Keep the built app executable at `path`; with `--compile-only`, build it without running |
+
+With `--app`, `--output-c=<file>` writes the program and its app glue (see `runtime/hyd_app.h`) instead of building it, for use with a host of your own.
+
 Without `--interp`, the default mode type-checks, compiles, and runs the selected program. By default this uses the C backend; `--metal` switches to the Metal backend.
 
 ## Examples

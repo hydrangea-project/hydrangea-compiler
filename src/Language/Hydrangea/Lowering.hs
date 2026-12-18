@@ -40,6 +40,7 @@ import Language.Hydrangea.CFGAnalysis (definedVarsStmt, hasArrayLeaves, usedVars
 import Language.Hydrangea.CFGTyping (inferBinOpResultType, recoverProcTypeEnv)
 import Language.Hydrangea.Lexer (Range, noRange)
 import Language.Hydrangea.Syntax
+import Language.Hydrangea.Uniquify (freshenFunction)
 import Language.Hydrangea.Util (stripStringQuotes, unsnoc)
 
 data LowerState = LowerState
@@ -97,6 +98,28 @@ registerFn name pats body =
 
 lookupFn :: Var -> LowerM (Maybe ([Pat Range], Exp Range))
 lookupFn name = gets (M.lookup name . lsFnEnv)
+
+-- | Look up a function in order to inline one call of it.  Its parameters and
+-- local binders get names of their own for this call: otherwise a nested call
+-- (@f a b (f c d e)@), or a second call made while the result of the first is
+-- still in use (@pick a b -. pick c d@), would overwrite the first call's
+-- variables.  What is known about the old names carries over to the new ones.
+lookupFnForCall :: Var -> LowerM (Maybe ([Pat Range], Exp Range))
+lookupFnForCall name = do
+  mFn <- lookupFn name
+  case mFn of
+    Just (pats@(_ : _), body) -> do
+      n <- gets lsFresh
+      let (fn', renames, n') = freshenFunction n pats body
+          carry m = foldr (\(old, new) -> maybe id (M.insert new) (M.lookup old m)) m renames
+      modify' $ \s -> s
+        { lsFresh = n'
+        , lsTypeEnv = carry (lsTypeEnv s)
+        , lsBinderTypeEnv = carry (lsBinderTypeEnv s)
+        , lsArrayRankEnv = carry (lsArrayRankEnv s)
+        }
+      pure (Just fn')
+    _ -> pure mFn
 
 initState :: LowerState
 initState = LowerState
@@ -842,6 +865,11 @@ lowerExpDefault expr = case expr of
   EUnOp _ (FloorF _) e -> lowerMathUnOp CFloorF e
   EUnOp _ (CeilF  _) e -> lowerMathUnOp CCeilF  e
   EUnOp _ (Erf   _) e -> lowerMathUnOp CErf   e
+  EUnOp _ (Tan   _) e -> lowerMathUnOp CTan   e
+  EUnOp _ (Asin  _) e -> lowerMathUnOp CAsin  e
+  EUnOp _ (Acos  _) e -> lowerMathUnOp CAcos  e
+  EUnOp _ (Atan  _) e -> lowerMathUnOp CAtan  e
+  EUnOp _ (Tanh  _) e -> lowerMathUnOp CTanh  e
   EUnOp _ (FloatOf _) e -> lowerMathUnOp CFloatOf e
   EUnOp _ (IntOf _) e -> do
     (s, a) <- lowerExp e
@@ -875,6 +903,10 @@ lowerExpDefault expr = case expr of
           LeF _ -> "__prim_lef"
           GtF _ -> "__prim_gtf"
           GeF _ -> "__prim_gef"
+          Atan2 _ -> "__prim_atan2"
+          PowF _ -> "__prim_powf"
+          MinF _ -> "__prim_minf"
+          MaxF _ -> "__prim_maxf"
     pure ([SAssign t (RAtom (AVar name))], AVar t)
 
   EProj _ i e -> do
@@ -4140,7 +4172,7 @@ genBnd3D aa i0 i1 i2 n0 n1 n2 d0 d1 d2 bnd maDef resultVar = case bnd of
 handleApp :: Exp Range -> Exp Range -> LowerM ([Stmt], Atom)
 handleApp fn arg = case fn of
   EVar _ fName -> do
-    mFn <- lookupFn fName
+    mFn <- lookupFnForCall fName
     case mFn of
       Just (pats, body) -> do
         (sa, aa) <- lowerExp arg
@@ -4158,7 +4190,7 @@ handleApp fn arg = case fn of
                 (sb, ab) <- lowerExp body
                 pure (sa ++ bindStmts ++ sb, ab)
               else do
-                let newName = BS.append fName "__partial"
+                newName <- freshCVar (BS.append fName "__partial")
                 registerFn newName restPats body
                 pure (sa ++ bindStmts, AVar newName)
           [] -> do
@@ -4180,7 +4212,7 @@ handleApp fn arg = case fn of
     pure (s1 ++ s2 ++ [SAssign t (RBinOp bop a1 a2)], AVar t)
 
   EApp _ (EVar _ fName) firstArg -> do
-    mFn <- lookupFn fName
+    mFn <- lookupFnForCall fName
     case mFn of
       Just (pats, body) | length pats >= 2 -> do
         (s1, a1) <- lowerExp firstArg
@@ -4193,7 +4225,7 @@ handleApp fn arg = case fn of
             (sb, ab) <- lowerExp body
             pure (s1 ++ s2 ++ b1 ++ b2 ++ sb, ab)
           else do
-            let newName = BS.append fName "__partial2"
+            newName <- freshCVar (BS.append fName "__partial")
             registerFn newName restPats body
             pure (s1 ++ s2 ++ b1 ++ b2, AVar newName)
       _ -> do
@@ -4201,7 +4233,7 @@ handleApp fn arg = case fn of
         (sa, aa) <- lowerExp arg
         case af of
           AVar pName -> do
-            mPartialFn <- lookupFn pName
+            mPartialFn <- lookupFnForCall pName
             case mPartialFn of
               Just (pats, body) -> case pats of
                 (pat1:restPats) -> do
@@ -4211,7 +4243,7 @@ handleApp fn arg = case fn of
                       (sb, ab) <- lowerExp body
                       pure (sf ++ sa ++ bindStmts ++ sb, ab)
                     else do
-                      let newName = BS.append pName "__partial"
+                      newName <- freshCVar (BS.append pName "__partial")
                       registerFn newName restPats body
                       pure (sf ++ sa ++ bindStmts, AVar newName)
                 [] -> do
@@ -4228,7 +4260,7 @@ handleApp fn arg = case fn of
     (sa, aa) <- lowerExp arg
     case af of
       AVar pName -> do
-        mFn <- lookupFn pName
+        mFn <- lookupFnForCall pName
         case mFn of
           Just (pats, body) -> case pats of
             (pat1:restPats) -> do
@@ -4238,7 +4270,7 @@ handleApp fn arg = case fn of
                   (sb, ab) <- lowerExp body
                   pure (sf ++ sa ++ bindStmts ++ sb, ab)
                 else do
-                  let newName = BS.append pName "__partial"
+                  newName <- freshCVar (BS.append pName "__partial")
                   registerFn newName restPats body
                   pure (sf ++ sa ++ bindStmts, AVar newName)
             [] -> do
@@ -4486,6 +4518,10 @@ lowerBinOp (LtF _) = CLtF
 lowerBinOp (LeF _) = CLeF
 lowerBinOp (GtF _) = CGtF
 lowerBinOp (GeF _) = CGeF
+lowerBinOp (Atan2 _) = CAtan2
+lowerBinOp (PowF _) = CPowF
+lowerBinOp (MinF _) = CMinF
+lowerBinOp (MaxF _) = CMaxF
 
 
 -- | The result 'CType' of a binary operator, if statically known.
@@ -4502,6 +4538,8 @@ binopResultCType op = case op of
   CEqF  -> Just CTBool;   CNeqF -> Just CTBool
   CLtF  -> Just CTBool;   CLeF  -> Just CTBool
   CGtF  -> Just CTBool;   CGeF  -> Just CTBool
+  CAtan2 -> Just CTDouble; CPowF -> Just CTDouble
+  CMinF -> Just CTDouble;  CMaxF -> Just CTDouble
 
 -- | Lower a unary math function (Float -> Float) to a CFG RUnOp.
 -- | Lower a filter over its source's flat row-major index space, in blocks of

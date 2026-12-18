@@ -116,6 +116,10 @@ binOpSignature op = case op of
   CLeF -> Just (CTBool, CTDouble)
   CGtF -> Just (CTBool, CTDouble)
   CGeF -> Just (CTBool, CTDouble)
+  CAtan2 -> Just (CTDouble, CTDouble)
+  CPowF -> Just (CTDouble, CTDouble)
+  CMinF -> Just (CTDouble, CTDouble)
+  CMaxF -> Just (CTDouble, CTDouble)
 
 inferBinOpResultType :: BinOp -> Maybe CType
 inferBinOpResultType = fmap fst . binOpSignature
@@ -136,6 +140,11 @@ unOpSignature op = case op of
   CFloorF -> (Just CTDouble, Just CTDouble)
   CCeilF -> (Just CTDouble, Just CTDouble)
   CErf -> (Just CTDouble, Just CTDouble)
+  CTan -> (Just CTDouble, Just CTDouble)
+  CAsin -> (Just CTDouble, Just CTDouble)
+  CAcos -> (Just CTDouble, Just CTDouble)
+  CAtan -> (Just CTDouble, Just CTDouble)
+  CTanh -> (Just CTDouble, Just CTDouble)
   CFloatOf -> (Just CTDouble, Just CTInt64)
   CIntOf -> (Just CTInt64, Just CTDouble)
 

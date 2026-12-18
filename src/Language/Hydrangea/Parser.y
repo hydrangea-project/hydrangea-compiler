@@ -5,7 +5,7 @@
 -- Happy-generated parser entry points for expressions, polytypes, and
 -- declaration lists.
 module Language.Hydrangea.Parser
-  ( parseMiniML, parsePolytype, parseDecs
+  ( parseMiniML, parsePolytype, parseDecs, parseModule
   ) where
 
 import Data.ByteString.Lazy.Char8 (ByteString)
@@ -25,6 +25,8 @@ import Language.Hydrangea.Syntax
 %name parsePolytype polytype
 -- | Parse a list of top-level declarations.
 %name parseDecs decs
+-- | Parse a source file: declarations, imports and type aliases.
+%name parseModule topItems
 %tokentype { L.RangedToken }
 %error { parseError }
 %expect 1
@@ -100,6 +102,17 @@ import Language.Hydrangea.Syntax
   floor_f    { L.RangedToken L.FloorF _ }
   ceil_f     { L.RangedToken L.CeilF _ }
   erf        { L.RangedToken L.Erf _ }
+  tan        { L.RangedToken L.Tan _ }
+  asin       { L.RangedToken L.Asin _ }
+  acos       { L.RangedToken L.Acos _ }
+  atan       { L.RangedToken L.Atan _ }
+  tanh       { L.RangedToken L.Tanh _ }
+  atan2      { L.RangedToken L.Atan2 _ }
+  pow_f      { L.RangedToken L.PowF _ }
+  min_f      { L.RangedToken L.MinF _ }
+  max_f      { L.RangedToken L.MaxF _ }
+  import     { L.RangedToken L.Import _ }
+  typekw     { L.RangedToken L.TypeKw _ }
   float_of     { L.RangedToken L.FloatOf _ }
   int_of_float { L.RangedToken L.IntOf _ }
   read_array       { L.RangedToken L.ReadArray _ }
@@ -238,6 +251,16 @@ refineTerm :: { RefineTerm }
 decs :: { [Dec L.Range] }
   : many(dec) { $1 }
 
+topItems :: { [TopItem L.Range] }
+  : many(topItem) { $1 }
+
+topItem :: { TopItem L.Range }
+  : dec { TopDec $1 }
+  | import string
+      { unTok $2 (\range (L.String s) -> TopImport (L.rtRange $1 <-> range) s) }
+  | typekw name '=' type
+      { TopTypeAlias (L.rtRange $1 <-> info $2) (unName $2) $4 }
+
 exp :: { Exp L.Range }
   : expapp                   { $1 }
   | expcond                  { $1 }
@@ -332,6 +355,15 @@ expspecial :: { Exp L.Range }
   | floor_f atom   { EUnOp (L.rtRange $1 <-> info $2) (FloorF (L.rtRange $1)) $2 }
   | ceil_f atom    { EUnOp (L.rtRange $1 <-> info $2) (CeilF (L.rtRange $1)) $2 }
   | erf atom       { EUnOp (L.rtRange $1 <-> info $2) (Erf (L.rtRange $1)) $2 }
+  | tan atom       { EUnOp (L.rtRange $1 <-> info $2) (Tan (L.rtRange $1)) $2 }
+  | asin atom      { EUnOp (L.rtRange $1 <-> info $2) (Asin (L.rtRange $1)) $2 }
+  | acos atom      { EUnOp (L.rtRange $1 <-> info $2) (Acos (L.rtRange $1)) $2 }
+  | atan atom      { EUnOp (L.rtRange $1 <-> info $2) (Atan (L.rtRange $1)) $2 }
+  | tanh atom      { EUnOp (L.rtRange $1 <-> info $2) (Tanh (L.rtRange $1)) $2 }
+  | atan2 atom atom { EBinOp (L.rtRange $1 <-> info $3) $2 (Atan2 (L.rtRange $1)) $3 }
+  | pow_f atom atom { EBinOp (L.rtRange $1 <-> info $3) $2 (PowF (L.rtRange $1)) $3 }
+  | min_f atom atom { EBinOp (L.rtRange $1 <-> info $3) $2 (MinF (L.rtRange $1)) $3 }
+  | max_f atom atom { EBinOp (L.rtRange $1 <-> info $3) $2 (MaxF (L.rtRange $1)) $3 }
   | float_of atom  { EUnOp (L.rtRange $1 <-> info $2) (FloatOf (L.rtRange $1)) $2 }
   | int_of_float atom { EUnOp (L.rtRange $1 <-> info $2) (IntOf (L.rtRange $1)) $2 }
   | index atom atom            { EIndex (L.rtRange $1 <-> info $3) $2 $3 }

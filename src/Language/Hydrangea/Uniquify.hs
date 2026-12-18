@@ -17,12 +17,14 @@ module Language.Hydrangea.Uniquify
   ( uniquifyExp
   , uniquifyDecs
   , uniquifyDecsForce
+  , freshenFunction
   , collectVarsExp
   , collectVarsDec
   ) where
 
 import Control.Monad.State
 import Data.ByteString.Lazy.Char8 qualified as BS
+import Data.Char (isDigit)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Set (Set)
@@ -42,18 +44,22 @@ data UniqState = UniqState
     --   suffixed with @__uniq_@/@__fusion_@.  Used after the monomorphization
     --   pass to disambiguate binders that were duplicated when cloning
     --   polymorphic functions.
+  , uniqTag :: BS.ByteString
+    -- ^ Separator between a binder's base name and its number.
+  , uniqRenames :: [(Var, Var)]
+    -- ^ Every renaming made so far, as @(old, new)@.
   }
 
 -- | Freshen local binders in an expression while preserving its structure.
 uniquifyExp :: Exp a -> Exp a
 uniquifyExp expr =
-  let st = UniqState {uniqCounter = 0, uniqEnv = M.empty, uniqUsed = collectVarsExp expr, uniqForce = False}
+  let st = UniqState {uniqCounter = 0, uniqEnv = M.empty, uniqUsed = collectVarsExp expr, uniqForce = False, uniqTag = "__uniq_", uniqRenames = []}
    in evalState (runUniqM (uniqExp expr)) st
 
 -- | Freshen local binders across a group of declarations using one shared name supply.
 uniquifyDecs :: [Dec a] -> [Dec a]
 uniquifyDecs decs =
-  let st = UniqState {uniqCounter = 0, uniqEnv = M.empty, uniqUsed = S.unions (map collectVarsDec decs), uniqForce = False}
+  let st = UniqState {uniqCounter = 0, uniqEnv = M.empty, uniqUsed = S.unions (map collectVarsDec decs), uniqForce = False, uniqTag = "__uniq_", uniqRenames = []}
    in evalState (runUniqM (mapM uniqTopDec decs)) st
 
 -- | Like 'uniquifyDecs' but forcibly re-freshens every local binder, even those
@@ -64,8 +70,25 @@ uniquifyDecs decs =
 -- Top-level declaration names are preserved.
 uniquifyDecsForce :: [Dec a] -> [Dec a]
 uniquifyDecsForce decs =
-  let st = UniqState {uniqCounter = 0, uniqEnv = M.empty, uniqUsed = S.unions (map collectVarsDec decs), uniqForce = True}
+  let st = UniqState {uniqCounter = 0, uniqEnv = M.empty, uniqUsed = S.unions (map collectVarsDec decs), uniqForce = True, uniqTag = "__uniq_", uniqRenames = []}
    in evalState (runUniqM (mapM uniqTopDec decs)) st
+
+-- | Give every binder of a function (its parameters and the binders in its
+-- body) a new name, numbering from the given counter.  Lowering does this for
+-- each call it inlines, so that two calls of one function whose lifetimes
+-- overlap do not assign to the same variables.  Free variables are untouched.
+--
+-- Returns the renamed function, the @(old, new)@ pairs and the next counter.
+-- Names are unique as long as the caller never reuses a counter value.
+freshenFunction :: Int -> [Pat a] -> Exp a -> (([Pat a], Exp a), [(Var, Var)], Int)
+freshenFunction n pats body =
+  let st = UniqState {uniqCounter = n, uniqEnv = M.empty, uniqUsed = S.empty, uniqForce = True, uniqTag = "__call_", uniqRenames = []}
+      go = do
+        (pats', patEnv) <- uniqPats pats
+        body' <- withEnv patEnv (uniqExp body)
+        pure (pats', body')
+      (fn', st') = runState (runUniqM go) st
+   in (fn', uniqRenames st', uniqCounter st')
 
 uniqTopDec :: Dec a -> UniqM (Dec a)
 uniqTopDec (Dec a name pats mw poly body) = do
@@ -258,8 +281,18 @@ freshName :: Var -> UniqM Var
 freshName base = do
   st <- get
   let (candidate, n') =
-        freshUnusedName (\n -> base <> "__uniq_" <> BS.pack (show n)) (uniqUsed st) (uniqCounter st)
-  put st {uniqCounter = n', uniqUsed = S.insert candidate (uniqUsed st)}
+        freshUnusedName (\n -> stem <> uniqTag st <> BS.pack (show n)) (uniqUsed st) (uniqCounter st)
+      -- Replace the number of an already numbered call binder, so that names
+      -- do not grow with the depth of inlining.
+      stem
+        | (digits, rest) <- BS.span isDigit (BS.reverse base)
+        , not (BS.null digits)
+        , Just revStem <- BS.stripPrefix (BS.reverse "__call_") rest = BS.reverse revStem
+        | otherwise = base
+  put st { uniqCounter = n'
+         , uniqUsed = S.insert candidate (uniqUsed st)
+         , uniqRenames = (base, candidate) : uniqRenames st
+         }
   pure candidate
 
 collectVarsExp :: Exp a -> Set Var

@@ -112,6 +112,17 @@ tokens :-
 <0> floor_f  { tok FloorF }
 <0> ceil_f   { tok CeilF }
 <0> erf      { tok Erf }
+<0> tanh     { tok Tanh }
+<0> tan      { tok Tan }
+<0> asin     { tok Asin }
+<0> acos     { tok Acos }
+<0> atan2    { tok Atan2 }
+<0> atan     { tok Atan }
+<0> pow_f    { tok PowF }
+<0> min_f    { tok MinF }
+<0> max_f    { tok MaxF }
+<0> import   { tok Import }
+<0> type     { tok TypeKw }
 <0> float_of    { tok FloatOf }
 <0> int_of_float { tok IntOf }
 <0> int     { tok TInt }
@@ -370,6 +381,17 @@ data Token
   | FloorF
   | CeilF
   | Erf
+  | Tan
+  | Asin
+  | Acos
+  | Atan
+  | Tanh
+  | Atan2
+  | PowF
+  | MinF
+  | MaxF
+  | Import
+  | TypeKw
   | FloatOf
   | IntOf
   | ReadArray

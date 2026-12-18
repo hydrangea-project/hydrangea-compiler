@@ -400,6 +400,54 @@
     }
   },
   {
+    "type": "binary_special_expression",
+    "named": true,
+    "fields": {
+      "left": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      },
+      "operator": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "atan2",
+            "named": false
+          },
+          {
+            "type": "max_f",
+            "named": false
+          },
+          {
+            "type": "min_f",
+            "named": false
+          },
+          {
+            "type": "pow_f",
+            "named": false
+          }
+        ]
+      },
+      "right": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_atom",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "boolean_literal",
     "named": true,
     "fields": {}
@@ -1103,6 +1151,22 @@
         "types": [
           {
             "type": "_atom",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "import_declaration",
+    "named": true,
+    "fields": {
+      "module": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string_literal",
             "named": true
           }
         ]
@@ -2563,6 +2627,14 @@
         {
           "type": "declaration",
           "named": true
+        },
+        {
+          "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "type_alias",
+          "named": true
         }
       ]
     }
@@ -2577,6 +2649,10 @@
       "types": [
         {
           "type": "append_expression",
+          "named": true
+        },
+        {
+          "type": "binary_special_expression",
           "named": true
         },
         {
@@ -2775,6 +2851,32 @@
     }
   },
   {
+    "type": "type_alias",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "type_annotation",
     "named": true,
     "fields": {},
@@ -2869,6 +2971,18 @@
             "named": false
           },
           {
+            "type": "acos",
+            "named": false
+          },
+          {
+            "type": "asin",
+            "named": false
+          },
+          {
+            "type": "atan",
+            "named": false
+          },
+          {
             "type": "ceil_f",
             "named": false
           },
@@ -2914,6 +3028,14 @@
           },
           {
             "type": "sqrt",
+            "named": false
+          },
+          {
+            "type": "tan",
+            "named": false
+          },
+          {
+            "type": "tanh",
             "named": false
           }
         ]
@@ -3262,7 +3384,23 @@
     "named": false
   },
   {
+    "type": "acos",
+    "named": false
+  },
+  {
     "type": "append",
+    "named": false
+  },
+  {
+    "type": "asin",
+    "named": false
+  },
+  {
+    "type": "atan",
+    "named": false
+  },
+  {
+    "type": "atan2",
     "named": false
   },
   {
@@ -3287,7 +3425,8 @@
   },
   {
     "type": "comment",
-    "named": true
+    "named": true,
+    "extra": true
   },
   {
     "type": "constant",
@@ -3402,6 +3541,10 @@
     "named": false
   },
   {
+    "type": "import",
+    "named": false
+  },
+  {
     "type": "in",
     "named": false
   },
@@ -3450,11 +3593,23 @@
     "named": false
   },
   {
+    "type": "max_f",
+    "named": false
+  },
+  {
+    "type": "min_f",
+    "named": false
+  },
+  {
     "type": "mirror",
     "named": false
   },
   {
     "type": "permute",
+    "named": false
+  },
+  {
+    "type": "pow_f",
     "named": false
   },
   {
@@ -3550,11 +3705,23 @@
     "named": true
   },
   {
+    "type": "tan",
+    "named": false
+  },
+  {
+    "type": "tanh",
+    "named": false
+  },
+  {
     "type": "then",
     "named": false
   },
   {
     "type": "true",
+    "named": false
+  },
+  {
+    "type": "type",
     "named": false
   },
   {

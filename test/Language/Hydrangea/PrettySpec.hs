@@ -13,6 +13,8 @@ import System.FilePath ((</>))
 import Text.PrettyPrint.HughesPJClass (prettyShow)
 
 import Language.Hydrangea.Frontend (readDecs)
+import Language.Hydrangea.Lexer (Range)
+import Language.Hydrangea.Module (resolveModule)
 import Language.Hydrangea.Pretty ()
 import Language.Hydrangea.Syntax (Dec)
 import Test.Hspec
@@ -22,7 +24,11 @@ roundTrips :: BS.ByteString -> Expectation
 roundTrips src =
   case readDecs src of
     Left err -> expectationFailure ("original does not parse: " ++ err)
-    Right decs -> do
+    Right decs -> roundTripsDecs decs
+
+-- | Print declarations, parse them back and compare.
+roundTripsDecs :: [Dec Range] -> Expectation
+roundTripsDecs decs = do
       let printed = unlines (map prettyShow decs)
       case readDecs (BS.pack printed) of
         Left err ->
@@ -90,12 +96,15 @@ spec = describe "pretty printer" $ do
       it name $ roundTrips src
 
   describe "round-trips every .hyd program in the repository" $ do
-    files <- runIO (concat <$> mapM hydFiles ["examples", "bench", "demo"])
+    files <- runIO (concat <$> mapM hydFiles ["examples", "bench", "demo", "lib"])
     forM_ files $ \path ->
       it path $ do
         src <- BS.readFile path
-        case readDecs src of
+        -- A module's own declarations, with its imports left empty and its
+        -- type aliases expanded.
+        own <- resolveModule (\_ name -> pure (Right (BS.unpack name, ""))) path src
+        case own of
           -- Only programs the parser accepts are in scope.
           Left _ -> pendingWith "does not parse"
-          Right _ -> roundTrips src
+          Right decs -> roundTripsDecs decs
 
